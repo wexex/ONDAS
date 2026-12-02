@@ -1,0 +1,8 @@
+numpy
+scipy
+pillow
+pygame
+pyperclip
+sounddevice
+vosk
+onnxruntime

@@ -1,0 +1,522 @@
+index,nombre_es,accion_rol
+0,Voz,habla
+1,Voz infantil,habla un nino
+2,Conversacion,conversan
+3,Narracion,narra
+4,Balbuceo,balbucea
+5,Voz sintetica,habla una voz sintetica
+6,Grito,grita
+7,Bramido,brama
+8,Alarido,lanza un alarido
+9,Chillido,chilla
+10,Gritos de ninos,gritan unos ninos
+11,Grito agudo,grita fuerte
+12,Susurro,susurra
+13,Risa,se rie
+14,Risa de bebe,se rie un bebe
+15,Risita,suelta una risita
+16,Risa burlona,rie por lo bajo
+17,Carcajada,suelta una carcajada
+18,Risita suave,rie entre dientes
+19,Llanto,llora
+20,Llanto de bebe,llora un bebe
+21,Gimoteo,gimotea
+22,Lamento,se lamenta
+23,Suspiro,suspira
+24,Canto,canta
+25,Coro,canta un coro
+26,Canto tiroles,canta a lo tiroles
+27,Cantico,entona un cantico
+28,Mantra,recita un mantra
+29,Canto infantil,canta un nino
+30,Canto sintetico,suena canto sintetico
+31,Rap,rapea
+32,Tarareo,tararea
+33,Gemido,gime
+34,Grunido,grune
+35,Silbido,silba
+36,Respiracion,respira
+37,Sibilancia,respira agitado
+38,Ronquido,ronca
+39,Jadeo brusco,jadea sorprendido
+40,Jadeo,jadea
+41,Resoplido,resopla
+42,Tos,tose
+43,Carraspeo,carraspea
+44,Estornudo,estornuda
+45,Sorber nariz,sorbe la nariz
+46,Correr,corre
+47,Arrastrar pies,arrastra los pies
+48,Pasos,suenan pasos
+49,Masticar,mastica
+50,Morder,muerde
+51,Gargaras,hace gargaras
+52,Rugido de estomago,le ruge el estomago
+53,Eructo,eructa
+54,Hipo,tiene hipo
+55,Pedo,suena un pedo
+56,Manos,frotamiento de manos
+57,Chasquido de dedos,chasquea los dedos
+58,Aplauso,aplaude
+59,Latido,late un corazon
+60,Soplo cardiaco,suena un latido suave
+61,Vitores,vitorean
+62,Aplausos,aplauden
+63,Charla,murmullo de charla
+64,Multitud,suena una multitud
+65,Bullicio,bullicio de gente
+66,Ninos jugando,juegan unos ninos
+67,Animal,suena un animal
+68,Mascota,suena una mascota
+69,Perro,suena un perro
+70,Ladrido,ladra un perro
+71,Ladrido agudo,ladra un perrito
+72,Aullido,aulla un perro
+73,Ladrido,ladra un perro
+74,Grunido animal,grune un perro
+75,Gimoteo de perro,gimotea un perro
+76,Gato,suena un gato
+77,Ronroneo,ronronea un gato
+78,Maullido,maulla un gato
+79,Bufido de gato,bufa un gato
+80,Maullido fuerte,maulla fuerte un gato
+81,Ganado,suena ganado
+82,Caballo,suena un caballo
+83,Trote,trote de caballo
+84,Relincho,relincha un caballo
+85,Vaca,suena una vaca
+86,Mugido,muge una vaca
+87,Cencerro,suena un cencerro
+88,Cerdo,suena un cerdo
+89,Grunido de cerdo,grune un cerdo
+90,Cabra,suena una cabra
+91,Balido,bala una cabra
+92,Oveja,bala una oveja
+93,Ave de corral,suena un ave
+94,Gallina o gallo,cacarea una gallina
+95,Cloqueo,cloquea una gallina
+96,Canto de gallo,canta un gallo
+97,Pavo,suena un pavo
+98,Gluglu de pavo,suena un pavo
+99,Pato,suena un pato
+100,Graznido de pato,grazna un pato
+101,Ganso,suena un ganso
+102,Graznido de ganso,grazna un ganso
+103,Animal salvaje,suena un animal salvaje
+104,Felino rugiendo,ruge un felino
+105,Rugido,suena un rugido
+106,Pajaro,suena un pajaro
+107,Canto de pajaro,canta un pajaro
+108,Pio,pia un pajaro
+109,Graznido,suena un graznido
+110,Paloma,arrulla una paloma
+111,Arrullo,suena un arrullo
+112,Cuervo,grazna un cuervo
+113,Graznido de cuervo,grazna un cuervo
+114,Buho,ulula un buho
+115,Ululato,ulula un buho
+116,Aleteo,aletea un pajaro
+117,Canido,suena un lobo o perro
+118,Roedor,suena un roedor
+119,Raton,chilla un raton
+120,Repiqueteo,suena un repiqueteo
+121,Insecto,zumba un insecto
+122,Grillo,canta un grillo
+123,Mosquito,zumba un mosquito
+124,Mosca,zumba una mosca
+125,Zumbido,suena un zumbido
+126,Abeja o avispa,zumba una abeja
+127,Rana,croa una rana
+128,Croar,croa una rana
+129,Serpiente,sisea una serpiente
+130,Cascabel,suena un cascabel
+131,Ballena,canta una ballena
+132,Musica,suena musica
+133,Instrumento musical,suena un instrumento
+134,Cuerda pulsada,suena un instrumento de cuerda
+135,Guitarra,suena una guitarra
+136,Guitarra electrica,suena una guitarra electrica
+137,Bajo electrico,suena un bajo
+138,Guitarra acustica,suena una guitarra acustica
+139,Guitarra slide,suena una guitarra
+140,Tapping de guitarra,suena una guitarra
+141,Rasgueo,rasgueo de guitarra
+142,Banjo,suena un banjo
+143,Sitar,suena un sitar
+144,Mandolina,suena una mandolina
+145,Citara,suena una citara
+146,Ukelele,suena un ukelele
+147,Teclado musical,suena un teclado musical
+148,Piano,suena un piano
+149,Piano electrico,suena un piano electrico
+150,Organo,suena un organo
+151,Organo electronico,suena un organo
+152,Organo Hammond,suena un organo
+153,Sintetizador,suena un sintetizador
+154,Sampler,suena un sampler
+155,Clavecimbalo,suena un clavecin
+156,Percusion,suena percusion
+157,Bateria,suena una bateria
+158,Caja de ritmos,suena una caja de ritmos
+159,Tambor,suena un tambor
+160,Caja de bateria,suena una caja
+161,Golpe de aro,golpe de aro
+162,Redoble,suena un redoble
+163,Bombo,suena un bombo
+164,Timbal,suena un timbal
+165,Tabla,suena una tabla
+166,Platillo,suena un platillo
+167,Charleston,suena un charleston
+168,Caja china,suena madera percutida
+169,Pandereta,suena una pandereta
+170,Sonajero,suena un sonajero
+171,Maraca,suena una maraca
+172,Gong,suena un gong
+173,Campanas tubulares,suenan campanas
+174,Percusion de baquetas,suena percusion
+175,Marimba o xilofono,suena una marimba
+176,Carrillon,suena un carrillon
+177,Vibrafono,suena un vibrafono
+178,Tambor metalico,suena un tambor metalico
+179,Orquesta,suena una orquesta
+180,Instrumento de viento metal,suena un instrumento de metal
+181,Trompa,suena una trompa
+182,Trompeta,suena una trompeta
+183,Trombon,suena un trombon
+184,Cuerda frotada,suenan cuerdas
+185,Seccion de cuerdas,suenan cuerdas
+186,Violin,suena un violin
+187,Pizzicato,suenan cuerdas pulsadas
+188,Violonchelo,suena un violonchelo
+189,Contrabajo,suena un contrabajo
+190,Instrumento de viento,suena un instrumento de viento
+191,Flauta,suena una flauta
+192,Saxofon,suena un saxofon
+193,Clarinete,suena un clarinete
+194,Arpa,suena un arpa
+195,Campana,suena una campana
+196,Campana de iglesia,suena una campana
+197,Cascabeles,suenan cascabeles
+198,Timbre de bicicleta,suena un timbre de bici
+199,Diapason,suena un diapason
+200,Campanilla,suena una campanilla
+201,Campanas de viento,suenan campanas de viento
+202,Repique de campanas,repican campanas
+203,Armonica,suena una armonica
+204,Acordeon,suena un acordeon
+205,Gaita,suena una gaita
+206,Didgeridoo,suena un didgeridoo
+207,Cuerno,suena un cuerno
+208,Teremin,suena un teremin
+209,Cuenco tibetano,suena un cuenco
+210,Scratch de DJ,suena un scratch
+211,Musica pop,suena musica pop
+212,Musica hip hop,suena hip hop
+213,Beatbox,hace beatbox
+214,Musica rock,suena musica rock
+215,Heavy metal,suena heavy metal
+216,Punk rock,suena punk rock
+217,Grunge,suena musica grunge
+218,Rock progresivo,suena rock
+219,Rock and roll,suena rock and roll
+220,Rock psicodelico,suena rock
+221,R&B,suena R&B
+222,Musica soul,suena musica soul
+223,Reggae,suena reggae
+224,Country,suena musica country
+225,Swing,suena swing
+226,Bluegrass,suena bluegrass
+227,Funk,suena funk
+228,Musica folk,suena musica folk
+229,Musica oriental,suena musica oriental
+230,Jazz,suena jazz
+231,Musica disco,suena musica disco
+232,Musica clasica,suena musica clasica
+233,Opera,suena opera
+234,Musica electronica,suena musica electronica
+235,Musica house,suena musica house
+236,Techno,suena techno
+237,Dubstep,suena dubstep
+238,Drum and bass,suena drum and bass
+239,Electronica,suena musica electronica
+240,Musica dance,suena musica dance
+241,Musica ambiental,suena musica ambiental
+242,Musica trance,suena musica trance
+243,Musica latina,suena musica latina
+244,Salsa,suena salsa
+245,Flamenco,suena flamenco
+246,Blues,suena blues
+247,Musica infantil,suena musica infantil
+248,Musica new age,suena musica suave
+249,Musica vocal,suena musica vocal
+250,A capella,canto a capella
+251,Musica africana,suena musica africana
+252,Afrobeat,suena afrobeat
+253,Musica cristiana,suena musica sacra
+254,Gospel,suena gospel
+255,Musica asiatica,suena musica asiatica
+256,Musica carnatica,suena musica india
+257,Musica Bollywood,suena musica Bollywood
+258,Ska,suena ska
+259,Musica tradicional,suena musica tradicional
+260,Musica indie,suena musica indie
+261,Cancion,suena una cancion
+262,Musica de fondo,suena musica de fondo
+263,Melodia,suena una melodia
+264,Sintonía,suena una sintonia
+265,Banda sonora,suena una banda sonora
+266,Nana,suena una nana
+267,Musica de videojuego,suena musica de videojuego
+268,Villancico,suena un villancico
+269,Musica de baile,suena musica de baile
+270,Musica de boda,suena musica de boda
+271,Musica alegre,suena musica alegre
+272,Musica triste,suena musica triste
+273,Musica tierna,suena musica suave
+274,Musica intensa,suena musica intensa
+275,Musica agresiva,suena musica agresiva
+276,Musica de terror,suena musica inquietante
+277,Viento,sopla el viento
+278,Hojas al viento,crujen hojas
+279,Viento en micro,sopla viento en el micro
+280,Tormenta,suena una tormenta
+281,Trueno,retumba un trueno
+282,Agua,suena agua
+283,Lluvia,suena lluvia
+284,Gota de lluvia,cae una gota
+285,Lluvia cayendo,llueve sobre una superficie
+286,Arroyo,corre un arroyo
+287,Cascada,suena una cascada
+288,Oceano,suena el mar
+289,Olas,rompen olas
+290,Vapor,sisea vapor
+291,Gorgoteo,suena un gorgoteo
+292,Fuego,crepita fuego
+293,Crepitar,suena un crepitar
+294,Vehiculo,suena un vehiculo
+295,Barco,suena un barco
+296,Velero,suena un velero
+297,Barca de remos,suenan remos
+298,Lancha,suena una lancha
+299,Buque,suena un barco
+300,Vehiculo de motor,suena un vehiculo
+301,Coche,pasa un coche
+302,Claxon,suena un claxon
+303,Bocina corta,suena una bocina
+304,Alarma de coche,suena una alarma de coche
+305,Elevalunas,suena una ventanilla electrica
+306,Derrape,derrapa un coche
+307,Chirrido de ruedas,chirrian neumaticos
+308,Coche pasando,pasa un coche
+309,Coche de carreras,ruge un coche de carreras
+310,Camion,pasa un camion
+311,Freno de aire,suena un freno de aire
+312,Bocina de camion,suena bocina de camion
+313,Pitido marcha atras,pita marcha atras
+314,Camion de helados,suena musica callejera
+315,Autobus,pasa un autobus
+316,Vehiculo de emergencia,suena una sirena
+317,Sirena de policia,suena sirena de policia
+318,Sirena de ambulancia,suena sirena de ambulancia
+319,Camion de bomberos,suena sirena de bomberos
+320,Moto,pasa una moto
+321,Trafico,suena trafico
+322,Tren,pasa un tren
+323,Tren,suena un tren
+324,Silbato de tren,suena silbato de tren
+325,Bocina de tren,suena bocina de tren
+326,Vagon de tren,traquetea un tren
+327,Chirrido de tren,chirrian vias de tren
+328,Metro,suena el metro
+329,Aeronave,pasa un avion
+330,Motor de avion,ruge un avion
+331,Turbina,suena una turbina
+332,Helice,suena una helice
+333,Helicoptero,pasa un helicoptero
+334,Avion,pasa un avion
+335,Bicicleta,pasa una bicicleta
+336,Monopatin,rueda un monopatin
+337,Motor,suena un motor
+338,Motor ligero,suena un motor agudo
+339,Torno dental,suena un torno
+340,Cortacesped,suena un cortacesped
+341,Motosierra,suena una motosierra
+342,Motor medio,suena un motor
+343,Motor pesado,retumba un motor pesado
+344,Golpeteo de motor,golpetea un motor
+345,Arranque de motor,arranca un motor
+346,Motor al ralenti,suena un motor al ralenti
+347,Aceleracion,acelera un motor
+348,Puerta,suena una puerta
+349,Timbre,suena el timbre
+350,Timbre ding-dong,suena ding-dong
+351,Puerta corredera,se desliza una puerta
+352,Portazo,da un portazo
+353,Golpe en puerta,llama a la puerta
+354,Toque,da un toque
+355,Chirrido,suena un chirrido
+356,Armario,se abre o cierra un armario
+357,Cajon,se abre o cierra un cajon
+358,Platos y ollas,suenan platos y cacharros
+359,Cubiertos,suenan cubiertos
+360,Cortar comida,corta comida
+361,Freir,chisporrotea una sarten
+362,Microondas,suena el microondas
+363,Batidora,suena una batidora
+364,Grifo,corre el agua del grifo
+365,Fregadero,suena agua en el fregadero
+366,Banera,suena agua en la banera
+367,Secador de pelo,suena un secador
+368,Cisterna,suena la cisterna
+369,Cepillo de dientes,se cepilla los dientes
+370,Cepillo electrico,suena un cepillo electrico
+371,Aspiradora,suena una aspiradora
+372,Cremallera,sube o baja una cremallera
+373,Llaves,tintinean llaves
+374,Moneda,cae una moneda
+375,Tijeras,cortan tijeras
+376,Maquina de afeitar,zumba un motor pequeno
+377,Barajar cartas,baraja cartas
+378,Tecleo,teclea
+379,Maquina de escribir,suena una maquina de escribir
+380,Teclado,teclea en el ordenador
+381,Escribir,escribe sobre papel
+382,Alarma,suena una alarma
+383,Telefono,suena un telefono
+384,Llamada telefonica,suena el telefono
+385,Tono de llamada,suena un tono de llamada
+386,Marcacion telefonica,suenan teclas de telefono
+387,Tono de linea,suena tono de linea
+388,Tono ocupado,suena tono de ocupado
+389,Despertador,suena el despertador
+390,Sirena,suena una sirena
+391,Sirena de alerta,suena una sirena
+392,Zumbador,suena un zumbador
+393,Detector de humo,pita un detector de humo
+394,Alarma de incendios,suena alarma de incendios
+395,Bocina de niebla,suena una bocina grave
+396,Silbato,suena un silbato
+397,Silbato de vapor,suena un silbato de vapor
+398,Mecanismo,suena un mecanismo
+399,Carraca,suena una carraca
+400,Reloj,suena un reloj
+401,Tic,suena un tic
+402,Tic-tac,suena el tic-tac de un reloj
+403,Engranajes,suenan engranajes
+404,Poleas,chirrian poleas
+405,Maquina de coser,suena una maquina de coser
+406,Ventilador,zumba un ventilador
+407,Aire acondicionado,zumba el aire acondicionado
+408,Caja registradora,suena una caja registradora
+409,Impresora,suena una impresora
+410,Camara,dispara una camara
+411,Disparo de camara,hace una foto
+412,Herramientas,suenan herramientas
+413,Martillo,suena un martillo
+414,Martillo neumatico,suena un martillo neumatico
+415,Sierra,suena una sierra
+416,Lima,suena una lima
+417,Lijado,suena un lijado
+418,Herramienta electrica,suena una herramienta electrica
+419,Taladro,suena un taladro
+420,Explosion,suena una explosion
+421,Disparo,suena un disparo
+422,Ametralladora,suena una rafaga
+423,Tiroteo,suena un tiroteo
+424,Artilleria,suena artilleria
+425,Pistola de juguete,suena un chasquido
+426,Fuegos artificiales,suenan fuegos artificiales
+427,Petardo,explota un petardo
+428,Estallido,suena un estallido
+429,Erupcion,retumba una erupcion
+430,Estruendo,suena un estruendo
+431,Madera,cruje madera
+432,Hachazo,suena un golpe seco
+433,Astilla,se astilla madera
+434,Crujido,suena un crujido
+435,Cristal,suena cristal
+436,Tintineo,suena un tintineo
+437,Cristal roto,se rompe un cristal
+438,Liquido,suena un liquido
+439,Salpicadura,suena una salpicadura
+440,Chapoteo,suena un chapoteo
+441,Chafoteo,suena algo blando
+442,Goteo,gotea agua
+443,Verter liquido,se vierte liquido
+444,Chorrillo,corre un hilillo de agua
+445,Chorro,sale un chorro de agua
+446,Llenar liquido,se llena un recipiente
+447,Aerosol,suena un espray
+448,Bomba de liquido,suena un bombeo
+449,Remover,se remueve liquido
+450,Hervor,hierve agua
+451,Sonar,suena un sonar
+452,Flecha,silba una flecha
+453,Silbido rapido,suena un movimiento rapido
+454,Golpe seco,suena un golpe seco
+455,Golpe sordo,suena un golpe sordo
+456,Afinador,suena un tono de afinador
+457,Efecto de audio,suena un efecto
+458,Efecto coral,suena un efecto vocal
+459,Bote de balon,bota un balon
+460,Golpazo,suena un golpazo
+461,Palmada,suena una palmada
+462,Porrazo,suena un golpe fuerte
+463,Choque,suena un choque
+464,Rotura,se rompe algo
+465,Rebote,rebota algo
+466,Latigazo,suena un latigazo
+467,Aleteo,suena un aleteo
+468,Rasguno,suena un rasguno
+469,Raspado,suena un raspado
+470,Frote,suena un frote
+471,Rodar,rueda algo
+472,Aplastar,se aplasta algo
+473,Arrugar papel,se arruga papel
+474,Rasgar,se rasga algo
+475,Pitido,suena un pitido
+476,Ping,suena un ping
+477,Campanada corta,suena un ding
+478,Sonido metalico,suena un golpe metalico
+479,Chirrido agudo,suena un chirrido
+480,Rechinido,rechina algo
+481,Roce,suena un roce
+482,Zumbido giratorio,zumba algo girando
+483,Traqueteo,suena un traqueteo
+484,Chisporroteo,suena un chisporroteo
+485,Clic,hace clic
+486,Claqueteo,suena un claqueteo
+487,Retumbo,suena un retumbo
+488,Plop,suena un plop
+489,Tintineo suave,suena un tintineo
+490,Zumbido bajo,suena un zumbido
+491,Silbido metalico,suena un silbido rapido
+492,Rebote elastico,suena un boing
+493,Crujido seco,cruje algo
+494,Silencio,silencio
+495,Tono puro,suena un tono puro
+496,Armonico,suena un tono armonico
+497,Pitido agudo,suena un pitido agudo
+498,Efecto de sonido,suena un efecto
+499,Pulso,suena un pulso
+500,Ambiente interior,ruido ambiente interior
+501,Ambiente de sala,eco de sala
+502,Lugar publico,ambiente de lugar publico
+503,Ambiente urbano,ruido de ciudad
+504,Ambiente natural,sonidos de naturaleza
+505,Reverberacion,suena eco
+506,Eco,suena eco
+507,Ruido,suena ruido
+508,Ruido ambiental,ruido de fondo
+509,Estatica,suena estatica
+510,Zumbido electrico,zumbido electrico
+511,Distorsion,suena distorsion
+512,Retorno de audio,suena acople
+513,Cacofonia,suena alboroto
+514,Ruido blanco,suena ruido blanco
+515,Ruido rosa,suena ruido suave
+516,Palpitacion,suena una vibracion ritmica
+517,Vibracion,suena una vibracion
+518,Television,suena la television
+519,Radio,suena la radio
+520,Grabacion ambiental,ruido ambiental

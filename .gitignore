@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+*.wav
+*.mp3
+*.onnx
+modelo_vosk/
+.venv/
+venv/
