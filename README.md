@@ -2,7 +2,7 @@
 
 Aplicación **100% local (cero internet en ejecución)** con un único icono en la bandeja del sistema de Windows (API nativa Win32 vía `ctypes`), diseñada para funcionar en CPU (`int8`, **0 VRAM**) sin interferir con entrenamientos o juegos en GPU:
 
-- **ESCUCHAR** (icono único en la bandeja): motor de comandos de voz por niveles (`ESCUCHAR > COMANDOS > ACCIONES`), **Panel de Comandos** editable en vivo, escritura en directo palabra a palabra en **100% español** (**NVIDIA FastConformer ES `int8`** vía `onnx-asr`), lectura en voz alta del portapapeles por comando **`reproducir`** (voz local `SAPI` offline con volumen `20%–130% Boost`), borrado de la última frase con **`borrar`**, escritura directa vía `SendInput` Unicode sin tocar el portapapeles y anti-eco automático.
+- **ESCUCHAR** (icono único en la bandeja): motor de comandos de voz por niveles (`ESCUCHAR > COMANDOS > ACCIONES`), **Panel de Comandos** editable en vivo, **Micrófono Móvil por navegador** (`https://<IP-PC>:8765`, 0 instalaciones en el teléfono), escritura en directo palabra a palabra en **100% español** (**NVIDIA FastConformer ES `int8`** vía `onnx-asr`), lectura en voz alta del portapapeles/selección por comando **`reproducir`** (voz local `SAPI` offline con volumen `20%–130% Boost`), borrado de la última palabra con **`borrar`**, escritura directa vía `SendInput` Unicode sin tocar el portapapeles y anti-eco automático.
 
 ---
 

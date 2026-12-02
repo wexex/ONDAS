@@ -8,6 +8,7 @@ modelo_whisper/
 modelo_whisper_base/
 modelo_parakeet/
 modelo_es/
+cert_movil/
 REGISTROS/
 RESPALDOS/
 .venv/

@@ -10,15 +10,20 @@ Clic izquierdo  : Iniciar / Parar la accion del icono pulsado.
 Clic derecho    : Activar/Desactivar esa aplicacion independientemente, o cerrar ambas.
 """
 
+import base64
 import configparser
 import csv
 import ctypes
 import ctypes.wintypes as wt
+import hashlib
 import json
 import math
 import os
 import queue
 import re
+import socket
+import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -64,6 +69,7 @@ MODELO_WHISPER_BASE_DIR = BASE_DIR / "modelo_whisper_base"
 MODELO_ES_DIR = BASE_DIR / "modelo_es"
 MODELO_PARAKEET_DIR = BASE_DIR / "modelo_parakeet"
 MODELO_SONIDOS_DIR = BASE_DIR / "modelo_sonidos"
+CERT_MOVIL_DIR = BASE_DIR / "cert_movil"
 REGISTROS_DIR = BASE_DIR / "REGISTROS"
 CACHE_VOSK_DIR = Path.home() / ".cache" / "vosk"
 CACHE_HF_DIR = Path.home() / ".cache" / "huggingface" / "hub"
@@ -279,6 +285,8 @@ class ConfigOndas:
 
         self.guardar_log = self.parser.getboolean("registro", "guardar_log", fallback=True)
         self.max_lineas_log = max(200, self.parser.getint("registro", "max_lineas_log", fallback=2000))
+        self.micro_movil = self.parser.getboolean("movil", "activo", fallback=True)
+        self.puerto_movil = max(1024, min(65535, self.parser.getint("movil", "puerto", fallback=8765)))
 
     def guardar_comandos(
         self,
@@ -471,6 +479,7 @@ CMD_TOGGLE_MODO_RAPIDO = 2008
 CMD_TOGGLE_DIRECTO = 2009
 CMD_PANEL_COMANDOS = 2010
 CMD_REPRODUCIR_VOZ = 2011
+CMD_TOGGLE_MICRO_MOVIL = 2012
 CMD_CERRAR_AMBOS = 2099
 
 VK_BACK = 0x08
@@ -2114,6 +2123,7 @@ class MotorEscuchar:
         self._ultimo_enter_ts = 0.0
         self._ultimo_salto_ts = 0.0
         self._ultimo_sel_ts = 0.0
+        self._movil_ultimo_ts = 0.0
 
         self._stream = None
         self._cola_audio = queue.Queue(maxsize=200)
@@ -2640,7 +2650,30 @@ class MotorEscuchar:
         }
         return mensajes[est]
 
+    def movil_conectado(self):
+        return (time.time() - self._movil_ultimo_ts) < 1.2
+
+    def inyectar_audio_movil(self, bloque_f32):
+        """Recibe bloques 16 kHz mono desde el navegador del movil y los inyecta en la cola de audio."""
+        if not self.habilitado or bloque_f32 is None or len(bloque_f32) == 0:
+            return
+        self._movil_ultimo_ts = time.time()
+        if self.grabando and not self.dictado_continuo:
+            self._bloques_manual.append(bloque_f32)
+        if self.comandos_voz or self.micro_activo or self.dictado_continuo:
+            try:
+                self._cola_audio.put_nowait(bloque_f32)
+            except queue.Full:
+                try:
+                    self._cola_audio.get_nowait()
+                    self._cola_audio.put_nowait(bloque_f32)
+                except Exception:
+                    pass
+
     def _callback_audio(self, indata, frames, tiempo, status):
+        # Si el microfono del movil esta enviando audio en vivo, pausar el micro USB local
+        if (time.time() - self._movil_ultimo_ts) < 1.2:
+            return
         bloque = indata.copy().flatten()
         if self.grabando and not self.dictado_continuo:
             self._bloques_manual.append(bloque)
@@ -4184,14 +4217,348 @@ class MotorHablar:
 
 
 # =============================================================================
+# Microfono por navegador del movil (HTTPS local + WebSocket RFC 6455 puro)
+# =============================================================================
+
+HTML_MICRO_MOVIL = """<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>ONDAS v3 — Micro Móvil</title>
+<style>
+  * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+  body { margin: 0; min-height: 100vh; background: #0f172a; color: #f8fafc; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; text-align: center; }
+  h1 { margin: 0 0 8px; font-size: 1.5rem; }
+  #estado { color: #94a3b8; margin-bottom: 28px; font-size: 1rem; min-height: 1.4em; }
+  #btn { width: 210px; height: 210px; border-radius: 50%; border: none; background: #8b5cf6; color: #fff; font-size: 1.35rem; font-weight: 700; cursor: pointer; box-shadow: 0 12px 35px rgba(139,92,246,.45); transition: transform .12s, background .2s; }
+  #btn:active { transform: scale(.95); }
+  #btn.on { background: #ef4444; box-shadow: 0 12px 40px rgba(239,68,68,.55); }
+  .barra { width: 240px; height: 12px; background: #1e293b; border-radius: 99px; overflow: hidden; margin-top: 28px; }
+  #nivel { width: 0%; height: 100%; background: #22c55e; transition: width 60ms linear; }
+  p.tip { color: #64748b; font-size: .88rem; margin-top: 24px; max-width: 320px; }
+</style>
+</head>
+<body>
+  <h1>🎙️ ONDAS v3</h1>
+  <div id="estado">Pulsa para usar el micro del móvil</div>
+  <button id="btn">Micro ON</button>
+  <div class="barra"><div id="nivel"></div></div>
+  <p class="tip">Al activar el micro del móvil, el micro USB del PC se pausa automáticamente. Di <b>escuchar</b> → <b>escribir</b> → <b>fin</b>.</p>
+<script>
+let ws = null, ctx = null, proc = null, src = null, stream = null, activo = false;
+let cola = [];
+const btn = document.getElementById('btn');
+const est = document.getElementById('estado');
+const niv = document.getElementById('nivel');
+
+function remuestrear16k(input, srOrig) {
+  if (srOrig === 16000) return input;
+  const ratio = srOrig / 16000;
+  const len = Math.floor(input.length / ratio);
+  const out = new Float32Array(len);
+  for (let i = 0; i < len; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const a = input[idx] || 0;
+    const b = input[idx + 1] || a;
+    out[i] = a + (b - a) * frac;
+  }
+  return out;
+}
+
+function parar() {
+  activo = false;
+  btn.classList.remove('on');
+  btn.textContent = 'Micro ON';
+  est.textContent = 'Desconectado (vuelve al micro del PC)';
+  niv.style.width = '0%';
+  if (proc) { try { proc.disconnect(); } catch {} proc = null; }
+  if (src) { try { src.disconnect(); } catch {} src = null; }
+  if (ctx) { try { ctx.close(); } catch {} ctx = null; }
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  if (ws) { try { ws.close(); } catch {} ws = null; }
+  cola = [];
+}
+
+async function iniciar() {
+  try {
+    est.textContent = 'Pidiendo permiso de micrófono...';
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    });
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(proto + '//' + location.host + '/ws');
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => {
+      activo = true;
+      btn.classList.add('on');
+      btn.textContent = 'Micro OFF';
+      est.textContent = '● Conectado — enviando voz a ONDAS';
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      src = ctx.createMediaStreamSource(stream);
+      proc = ctx.createScriptProcessor(2048, 1, 1);
+      proc.onaudioprocess = (ev) => {
+        if (!activo || !ws || ws.readyState !== 1) return;
+        const datos = ev.inputBuffer.getChannelData(0);
+        let suma = 0;
+        for (let i = 0; i < datos.length; i++) suma += datos[i] * datos[i];
+        const rms = Math.sqrt(suma / datos.length);
+        niv.style.width = Math.min(100, Math.round(rms * 420)) + '%';
+        const r16 = remuestrear16k(datos, ctx.sampleRate);
+        for (let i = 0; i < r16.length; i++) cola.push(r16[i]);
+        while (cola.length >= 1600) {
+          const bloque = new Float32Array(cola.splice(0, 1600));
+          ws.send(bloque.buffer);
+        }
+      };
+      src.connect(proc);
+      proc.connect(ctx.destination);
+    };
+    ws.onclose = () => { if (activo) parar(); };
+    ws.onerror = () => { est.textContent = 'Error de conexión WebSocket'; parar(); };
+  } catch (e) {
+    est.textContent = 'Error micro: ' + e.message;
+    parar();
+  }
+}
+
+btn.onclick = () => { if (activo) parar(); else iniciar(); };
+</script>
+</body>
+</html>
+"""
+
+
+def _obtener_ip_lan():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.168.1.1", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
+
+def _asegurar_cert_movil(ip_lan):
+    """Genera 1 vez un certificado TLS local autofirmado (10 anos) para HTTPS en red local."""
+    CERT_MOVIL_DIR.mkdir(parents=True, exist_ok=True)
+    cert_path = CERT_MOVIL_DIR / "cert.pem"
+    key_path = CERT_MOVIL_DIR / "key.pem"
+    if cert_path.is_file() and key_path.is_file():
+        return str(cert_path), str(key_path)
+
+    import datetime
+    import ipaddress
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    clave = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    sujeto = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ONDAS Local")])
+    ahora = datetime.datetime.now(datetime.timezone.utc)
+    san = [x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+    try:
+        san.append(x509.IPAddress(ipaddress.ip_address(ip_lan)))
+    except Exception:
+        pass
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(sujeto)
+        .issuer_name(sujeto)
+        .public_key(clave.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(ahora - datetime.timedelta(days=1))
+        .not_valid_after(ahora + datetime.timedelta(days=3650))
+        .add_extension(x509.SubjectAlternativeName(san), critical=False)
+        .sign(clave, hashes.SHA256())
+    )
+    key_path.write_bytes(
+        clave.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption(),
+        )
+    )
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    return str(cert_path), str(key_path)
+
+
+class ServidorMicroMovil:
+    """Servidor HTTPS + WebSocket ligero (sin dependencias extra) para usar el movil como microfono."""
+
+    WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+    def __init__(self, motor_escuchar, puerto=8765):
+        self.escuchar = motor_escuchar
+        self.puerto = int(puerto)
+        self.activo = False
+        self.ip_lan = _obtener_ip_lan()
+        self._sock = None
+        self._ctx_ssl = None
+        self._hilo = None
+        self._detener = threading.Event()
+
+    def url_actual(self):
+        return f"https://{self.ip_lan}:{self.puerto}"
+
+    def iniciar(self):
+        if self.activo:
+            return True
+        try:
+            self.ip_lan = _obtener_ip_lan()
+            cert_p, key_p = _asegurar_cert_movil(self.ip_lan)
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(certfile=cert_p, keyfile=key_p)
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("0.0.0.0", self.puerto))
+            sock.listen(6)
+            sock.settimeout(1.0)
+            self._ctx_ssl = ctx
+            self._sock = sock
+            self._detener.clear()
+            self.activo = True
+            self._hilo = threading.Thread(target=self._bucle_aceptar, daemon=True)
+            self._hilo.start()
+            registrar("SISTEMA", f"Micro movil HTTPS listo en {self.url_actual()}")
+            return True
+        except Exception as e:
+            registrar("ERROR", f"No se pudo iniciar Micro movil HTTPS:{self.puerto}: {e}")
+            self.detener()
+            return False
+
+    def detener(self):
+        self._detener.set()
+        self.activo = False
+        sock = self._sock
+        self._sock = None
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+    def _bucle_aceptar(self):
+        while not self._detener.is_set() and self._sock is not None:
+            try:
+                cli, addr = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._atender_cliente, args=(cli, addr), daemon=True).start()
+
+    @staticmethod
+    def _recv_exacto(conn, n):
+        buf = bytearray()
+        while len(buf) < n:
+            trozo = conn.recv(n - len(buf))
+            if not trozo:
+                return None
+            buf.extend(trozo)
+        return bytes(buf)
+
+    def _atender_cliente(self, cli, addr):
+        conn = None
+        try:
+            cli.settimeout(5.0)
+            conn = self._ctx_ssl.wrap_socket(cli, server_side=True)
+            req = b""
+            while b"\r\n\r\n" not in req and len(req) < 8192:
+                trozo = conn.recv(2048)
+                if not trozo:
+                    return
+                req += trozo
+            cab = req.decode("utf-8", errors="ignore")
+            primera = cab.splitlines()[0] if cab else ""
+            headers = {}
+            for linea in cab.splitlines()[1:]:
+                if ":" in linea:
+                    k, v = linea.split(":", 1)
+                    headers[k.strip().lower()] = v.strip()
+
+            if "websocket" in headers.get("upgrade", "").lower() and "sec-websocket-key" in headers:
+                clave = headers["sec-websocket-key"]
+                accept = base64.b64encode(hashlib.sha1((clave + self.WS_MAGIC).encode()).digest()).decode()
+                resp = (
+                    "HTTP/1.1 101 Switching Protocols\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                )
+                conn.sendall(resp.encode())
+                conn.settimeout(30.0)
+                registrar("SISTEMA", f"Micro movil conectado desde {addr[0]}")
+                self._bucle_ws(conn)
+                registrar("SISTEMA", f"Micro movil desconectado ({addr[0]})")
+            else:
+                cuerpo = HTML_MICRO_MOVIL.encode("utf-8")
+                resp = (
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Type: text/html; charset=utf-8\r\n"
+                    f"Content-Length: {len(cuerpo)}\r\n"
+                    "Connection: close\r\n\r\n"
+                ).encode() + cuerpo
+                conn.sendall(resp)
+        except Exception:
+            pass
+        finally:
+            try:
+                (conn or cli).close()
+            except Exception:
+                pass
+
+    def _bucle_ws(self, conn):
+        while not self._detener.is_set():
+            hdr = self._recv_exacto(conn, 2)
+            if not hdr:
+                break
+            opcode = hdr[0] & 0x0F
+            masked = (hdr[1] & 0x80) != 0
+            length = hdr[1] & 0x7F
+            if length == 126:
+                ext = self._recv_exacto(conn, 2)
+                if not ext:
+                    break
+                length = struct.unpack("!H", ext)[0]
+            elif length == 127:
+                ext = self._recv_exacto(conn, 8)
+                if not ext:
+                    break
+                length = struct.unpack("!Q", ext)[0]
+            mask = self._recv_exacto(conn, 4) if masked else b""
+            payload = self._recv_exacto(conn, length) if length > 0 else b""
+            if payload is None:
+                break
+            if masked and payload:
+                arr = np.frombuffer(payload, dtype=np.uint8)
+                m = np.frombuffer(mask, dtype=np.uint8)
+                payload = (arr ^ m[np.arange(len(arr)) & 3]).tobytes()
+            if opcode == 0x8:  # Close
+                break
+            if opcode == 0x9:  # Ping -> Pong
+                conn.sendall(bytes([0x8A, 0x00]))
+                continue
+            if opcode == 0x2 and len(payload) >= 4:  # Binary Float32 PCM 16 kHz
+                n_val = (len(payload) // 4) * 4
+                bloque = np.frombuffer(payload[:n_val], dtype=np.float32).copy()
+                self.escuchar.inyectar_audio_movil(bloque)
+
+
+# =============================================================================
 # Panel de Comandos de Voz (ONDAS v3 — ventana tkinter en hilo propio)
 # =============================================================================
 
 class PanelComandos:
     """Ventana interactiva para ver estado en vivo y gestionar comandos de voz."""
 
-    def __init__(self, motor_escuchar):
+    def __init__(self, motor_escuchar, servidor_movil=None):
         self.escuchar = motor_escuchar
+        self.servidor_movil = servidor_movil
         self._lock = threading.Lock()
         self._abierto = False
         self._root = None
@@ -4295,6 +4662,9 @@ class PanelComandos:
 
         lbl_ultimo = tk.Label(cab, text="Último comando: —", bg=card, fg=muted, font=("Segoe UI", 9))
         lbl_ultimo.pack(anchor="w", pady=(4, 0))
+
+        lbl_movil = tk.Label(cab, text="Micro móvil: —", bg=card, fg="#38bdf8", font=("Consolas", 9))
+        lbl_movil.pack(anchor="w", pady=(2, 0))
 
         # Bloque de comandos principales
         marco_pr = tk.Frame(root, bg=card, padx=14, pady=10)
@@ -4505,6 +4875,11 @@ class PanelComandos:
             else:
                 lbl_estado.config(text=f"● {est.upper()}", fg="#38bdf8")
             lbl_ultimo.config(text=f"Último comando detectado: {self.escuchar.ultimo_comando_log}")
+            if self.servidor_movil and self.servidor_movil.activo:
+                est_m = "CONECTADO" if self.escuchar.movil_conectado() else "esperando navegador"
+                lbl_movil.config(text=f"Micro móvil: {self.servidor_movil.url_actual()}  ({est_m})", fg=verde if self.escuchar.movil_conectado() else "#38bdf8")
+            else:
+                lbl_movil.config(text="Micro móvil: desactivado (actívalo en el clic derecho del icono)", fg=muted)
             root.after(400, _tick_estado)
 
         _tick_estado()
@@ -4521,7 +4896,8 @@ class AppOndasTray:
         self.hwnd = None
         self.hablar = MotorHablar(self._notificar_actualizacion)
         self.escuchar = MotorEscuchar(self._notificar_actualizacion, motor_hablar=self.hablar)
-        self.panel_comandos = PanelComandos(self.escuchar)
+        self.servidor_movil = ServidorMicroMovil(self.escuchar, puerto=CFG.puerto_movil)
+        self.panel_comandos = PanelComandos(self.escuchar, servidor_movil=self.servidor_movil)
         self._wndproc = WNDPROC(self._procesar_mensaje)
 
     def _guardar_preferencias(self):
@@ -4610,6 +4986,9 @@ class AppOndasTray:
         flags_sil = MF_STRING | (MF_CHECKED if self.escuchar.ignorar_silencio else 0)
         user32.AppendMenuW(menu, flags_sil, CMD_TOGGLE_IGNORAR_SILENCIO, "Ignorar Silencio")
 
+        flags_mov = MF_STRING | (MF_CHECKED if self.servidor_movil.activo else 0)
+        user32.AppendMenuW(menu, flags_mov, CMD_TOGGLE_MICRO_MOVIL, f"Micro movil ({self.servidor_movil.url_actual()})")
+
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
         user32.AppendMenuW(menu, MF_STRING, CMD_CERRAR_AMBOS, "Cerrar ONDAS")
 
@@ -4688,6 +5067,19 @@ class AppOndasTray:
             elif cmd == CMD_REPRODUCIR_VOZ:
                 self.hablar.habilitado = True
                 self.hablar.toggle_clic()
+            elif cmd == CMD_TOGGLE_MICRO_MOVIL:
+                if self.servidor_movil.activo:
+                    self.servidor_movil.detener()
+                else:
+                    self.servidor_movil.iniciar()
+                if "movil" not in CFG.parser:
+                    CFG.parser["movil"] = {}
+                CFG.parser["movil"]["activo"] = "true" if self.servidor_movil.activo else "false"
+                try:
+                    with open(CFG.ruta, "w", encoding="utf-8") as fh:
+                        CFG.parser.write(fh)
+                except Exception:
+                    pass
             elif cmd == CMD_CERRAR_AMBOS:
                 self.cerrar()
             else:
@@ -4707,6 +5099,7 @@ class AppOndasTray:
 
     def cerrar(self):
         registrar("SISTEMA", "Cierre de ONDAS v3 (Hablar y Escuchar)")
+        self.servidor_movil.detener()
         self.panel_comandos.cerrar()
         self.hablar.detener_todo()
         self.escuchar.detener_todo()
@@ -4740,6 +5133,8 @@ class AppOndasTray:
             None, None, hinst, None,
         )
         self._agregar_iconos()
+        if CFG.micro_movil:
+            self.servidor_movil.iniciar()
         self.escuchar.precargar_modelo_async()
 
         msg = wt.MSG()
