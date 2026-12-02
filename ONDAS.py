@@ -244,6 +244,9 @@ class ConfigOndas:
         self.cmd_cambiar_ventana = _parsear_lista_comandos(
             cmd.get("cambiar_ventana", "cambiar ventana, cambia ventana, otra ventana, siguiente ventana")
         )
+        self.cmd_ir_ventana = _parsear_lista_comandos(
+            cmd.get("ir_ventana", "seleccionar, selecciona, ventana, ir a, pon")
+        )
 
         self.cmd_activos = {
             "escribir": self.parser.getboolean("panel_comandos", "escribir_activo", fallback=True),
@@ -729,6 +732,121 @@ def enfocar_caja_texto_ventana_activa():
     except Exception as e:
         registrar("ERROR", f"Error en auto-foco UI Automation: {e}")
     return False
+
+
+def listar_ventanas_abiertas():
+    """Devuelve lista dinamica de (hwnd, titulo) de ventanas visibles reales en Windows."""
+    ventanas = []
+    EnumProc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    user32.EnumWindows.argtypes = [EnumProc, wt.LPARAM]
+    user32.EnumWindows.restype = wt.BOOL
+    user32.IsWindowVisible.argtypes = [wt.HWND]
+    user32.IsWindowVisible.restype = wt.BOOL
+    user32.GetWindowTextLengthW.argtypes = [wt.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.IsIconic.argtypes = [wt.HWND]
+    user32.IsIconic.restype = wt.BOOL
+    user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wt.BOOL
+
+    def _cb(hwnd, lparam):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        largo = user32.GetWindowTextLengthW(hwnd)
+        if largo <= 0:
+            return True
+        buf = ctypes.create_unicode_buffer(largo + 1)
+        user32.GetWindowTextW(hwnd, buf, largo + 1)
+        titulo = buf.value.strip()
+        if titulo and titulo not in ("ONDAS", "Program Manager"):
+            ventanas.append((int(hwnd), titulo))
+        return True
+
+    user32.EnumWindows(EnumProc(_cb), 0)
+    return ventanas
+
+
+def buscar_ventana_por_nombre(objetivo):
+    """Busca dinamicamente la ventana abierta que mejor coincide con el nombre dictado."""
+    import difflib
+
+    obj = _normalizar_cmd(objetivo)
+    if not obj or len(obj) < 2:
+        return None, None
+
+    # Equivalencias foneticas frecuentes al dictar nombres de apps en espanol
+    sinonimos = {
+        "antigravity": ("antigravity", "antigrati", "antigravit", "antigrav", "antigrat", "anti gravity"),
+        "claude": ("claude", "cloud", "claud", "clod", "claudio"),
+        "terminal": ("terminal", "powershell", "cmd", "simbolo del sistema", "consola", "windows powershell"),
+        "youtube": ("youtube", "yutu", "yutub", "you tube"),
+        "chrome": ("chrome", "crome", "navegador", "google chrome"),
+        "vscode": ("visual studio code", "vscode", "visual", "codigo"),
+        "explorador": ("explorador", "archivos", "carpetas"),
+        "notas": ("bloc de notas", "notepad", "notas"),
+    }
+    terminos = {obj}
+    for clave, vars_f in sinonimos.items():
+        if obj == clave or any(v in obj or obj in v for v in vars_f):
+            terminos.add(clave)
+            terminos.update(vars_f)
+
+    mejor_hwnd = None
+    mejor_titulo = None
+    mejor_score = 0.0
+
+    for hwnd, titulo in listar_ventanas_abiertas():
+        tnorm = _normalizar_cmd(titulo)
+        if not tnorm:
+            continue
+        # Coincidencia directa por subcadena
+        for term in terminos:
+            if len(term) >= 3 and term in tnorm:
+                score = 1.0 + (len(term) / max(10.0, float(len(tnorm))))
+                if score > mejor_score:
+                    mejor_score = score
+                    mejor_hwnd = hwnd
+                    mejor_titulo = titulo
+        # Respaldo fuzzy por palabra del titulo
+        if mejor_score < 1.0:
+            for pal in tnorm.split():
+                if len(pal) < 3:
+                    continue
+                ratio = difflib.SequenceMatcher(None, obj, pal).ratio()
+                if ratio >= 0.68 and ratio > mejor_score:
+                    mejor_score = ratio
+                    mejor_hwnd = hwnd
+                    mejor_titulo = titulo
+
+    return mejor_hwnd, mejor_titulo
+
+
+def enfocar_ventana_por_nombre(objetivo):
+    """Trae al frente la ventana abierta que coincida con objetivo y enfoca su caja de texto."""
+    hwnd, titulo = buscar_ventana_por_nombre(objetivo)
+    if not hwnd:
+        return None
+    try:
+        SW_RESTORE = 9
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, SW_RESTORE)
+        # Toque suave de Alt para que Windows permita SetForegroundWindow desde segundo plano
+        scan_alt = user32.MapVirtualKeyW(VK_MENU, 0)
+        user32.keybd_event(VK_MENU, scan_alt, 0, 0)
+        user32.keybd_event(VK_MENU, scan_alt, KEYEVENTF_KEYUP, 0)
+        user32.SetForegroundWindow(hwnd)
+
+        def _foco_despues():
+            time.sleep(0.20)
+            enfocar_caja_texto_ventana_activa()
+
+        threading.Thread(target=_foco_despues, daemon=True).start()
+        return titulo
+    except Exception as e:
+        registrar("ERROR", f"No se pudo enfocar ventana '{titulo}': {e}")
+        return None
 
 
 def enviar_alt_tab():
@@ -3142,6 +3260,24 @@ class MotorEscuchar:
                 enviar_alt_tab()
                 pitar_async([(700, 45), (900, 45)])
                 continue
+
+            # Ir a ventana especifica por nombre: 'seleccionar claude', 'seleccionar youtube', 'ventana terminal'...
+            if CFG.cmd_activos.get("cambiar_ventana", True) and es_final_g and n_pals >= 2 and n_pals <= 5:
+                objetivo_ven = None
+                for pref in CFG.cmd_ir_ventana:
+                    if norm_cmd.startswith(pref + " "):
+                        objetivo_ven = norm_cmd[len(pref) + 1:].strip()
+                        break
+                if objetivo_ven and objetivo_ven not in ("todo", "esto", "eso"):
+                    titulo_ok = enfocar_ventana_por_nombre(objetivo_ven)
+                    if titulo_ok:
+                        ultimo_cmd_ts = ahora
+                        silenciar_hasta = ahora + 0.40
+                        rec_guardia.Reset()
+                        self.ultimo_comando_log = f"ventana -> {titulo_ok[:32]}"
+                        registrar("COMANDO", f"Enfocar ventana '{objetivo_ven}' -> '{titulo_ok}'")
+                        pitar_async([(740, 45), (980, 55)])
+                        continue
 
             cmd_sal = _coincide_comando(norm_cmd, CFG.cmd_salir_comandos) if (es_final_g or norm_cmd in CFG.cmd_salir_comandos) else None
             if cmd_sal and n_pals <= 4:

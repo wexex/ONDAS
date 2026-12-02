@@ -23,6 +23,7 @@ ONDAS v3 separa la escucha en **3 niveles** para evitar activaciones accidentale
      - **`reproducir`** (`reproducir`, `lee`, `leer`, `hablar`) → lee en voz alta el texto seleccionado con el ratón (sin perder tu portapapeles; si no hay selección, lee el portapapeles).
      - **`para`** (`para`, `parar`, `calla`, `stop`, `detener`) → detiene al instante la reproducción de voz en curso.
      - **`cambiar ventana`** (`cambiar ventana`, `cambia ventana`, `otra ventana`, `siguiente ventana`) → alterna de ventana (`Alt+Tab`) y auto-enfoca la caja de texto editable mediante Windows UI Automation.
+     - **`seleccionar <app>`** (`seleccionar`, `ventana`, `ir a`, `pon` + nombre de ventana abierta, ej. *`seleccionar claude`*, *`seleccionar youtube`*, *`seleccionar terminal`*, *`seleccionar antigravity`*) → busca dinámicamente entre las ventanas abiertas, la trae al frente y auto-enfoca su caja de texto.
      - **Comandos personalizados** (texto directo o atajos como `ctrl+z`, `tab`, `borrar`).
      - **`salir`** / **`cerrar micro`** (o clic izquierdo) → vuelve al Nivel 1 (`ESCUCHAR`).
 3. **Nivel 3 — `ACCIÓN: ESCRIBIR` (icono rojo):**
