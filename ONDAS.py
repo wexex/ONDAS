@@ -4234,23 +4234,52 @@ HTML_MICRO_MOVIL = """<!doctype html>
   #btn { width: 210px; height: 210px; border-radius: 50%; border: none; background: #8b5cf6; color: #fff; font-size: 1.35rem; font-weight: 700; cursor: pointer; box-shadow: 0 12px 35px rgba(139,92,246,.45); transition: transform .12s, background .2s; }
   #btn:active { transform: scale(.95); }
   #btn.on { background: #ef4444; box-shadow: 0 12px 40px rgba(239,68,68,.55); }
-  .barra { width: 240px; height: 12px; background: #1e293b; border-radius: 99px; overflow: hidden; margin-top: 28px; }
+  .barra { width: 260px; height: 14px; background: #1e293b; border-radius: 99px; overflow: hidden; margin-top: 24px; position: relative; }
   #nivel { width: 0%; height: 100%; background: #22c55e; transition: width 60ms linear; }
-  p.tip { color: #64748b; font-size: .88rem; margin-top: 24px; max-width: 320px; }
+  #marca { position: absolute; top: 0; bottom: 0; width: 3px; background: #facc15; left: 18%; }
+  .ctrl { width: 260px; margin-top: 16px; text-align: left; background: #1e293b; padding: 12px 14px; border-radius: 12px; }
+  .ctrl label { display: flex; justify-content: space-between; font-size: .88rem; color: #cbd5e1; margin-bottom: 4px; }
+  .ctrl input[type=range] { width: 100%; accent-color: #8b5cf6; margin-bottom: 10px; }
+  p.tip { color: #64748b; font-size: .85rem; margin-top: 18px; max-width: 320px; }
 </style>
 </head>
 <body>
   <h1>🎙️ ONDAS v3</h1>
   <div id="estado">Pulsa para usar el micro del móvil</div>
   <button id="btn">Micro ON</button>
-  <div class="barra"><div id="nivel"></div></div>
-  <p class="tip">Al activar el micro del móvil, el micro USB del PC se pausa automáticamente. Di <b>escuchar</b> → <b>escribir</b> → <b>fin</b>.</p>
+  <div class="barra"><div id="nivel"></div><div id="marca"></div></div>
+  <div class="ctrl">
+    <label><span>Ganancia micro</span><b id="vGan">55%</b></label>
+    <input id="slGan" type="range" min="10" max="120" value="55">
+    <label><span>Filtro ruido (puerta)</span><b id="vPue">18%</b></label>
+    <input id="slPue" type="range" min="0" max="60" value="18">
+  </div>
+  <p class="tip">Ajusta el filtro hasta que el ruido de fondo quede a la izquierda de la marca amarilla y solo tu voz la supere.</p>
 <script>
 let ws = null, ctx = null, proc = null, src = null, stream = null, activo = false;
 let cola = [];
+let silencioHold = 0;
 const btn = document.getElementById('btn');
 const est = document.getElementById('estado');
 const niv = document.getElementById('nivel');
+const marca = document.getElementById('marca');
+const slGan = document.getElementById('slGan');
+const slPue = document.getElementById('slPue');
+const vGan = document.getElementById('vGan');
+const vPue = document.getElementById('vPue');
+
+if (localStorage.getItem('ondas_gan')) slGan.value = localStorage.getItem('ondas_gan');
+if (localStorage.getItem('ondas_pue')) slPue.value = localStorage.getItem('ondas_pue');
+function actSliders() {
+  vGan.textContent = slGan.value + '%';
+  vPue.textContent = slPue.value + '%';
+  marca.style.left = slPue.value + '%';
+  localStorage.setItem('ondas_gan', slGan.value);
+  localStorage.setItem('ondas_pue', slPue.value);
+}
+slGan.oninput = actSliders;
+slPue.oninput = actSliders;
+actSliders();
 
 function remuestrear16k(input, srOrig) {
   if (srOrig === 16000) return input;
@@ -4286,7 +4315,7 @@ async function iniciar() {
   try {
     est.textContent = 'Pidiendo permiso de micrófono...';
     stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false }
     });
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     ws = new WebSocket(proto + '//' + location.host + '/ws');
@@ -4302,12 +4331,24 @@ async function iniciar() {
       proc.onaudioprocess = (ev) => {
         if (!activo || !ws || ws.readyState !== 1) return;
         const datos = ev.inputBuffer.getChannelData(0);
+        const gan = parseFloat(slGan.value) / 100.0;
+        const puePct = parseFloat(slPue.value);
         let suma = 0;
-        for (let i = 0; i < datos.length; i++) suma += datos[i] * datos[i];
+        for (let i = 0; i < datos.length; i++) {
+          const v = datos[i] * gan;
+          suma += v * v;
+        }
         const rms = Math.sqrt(suma / datos.length);
-        niv.style.width = Math.min(100, Math.round(rms * 420)) + '%';
+        const pct = Math.min(100, Math.round(rms * 360));
+        niv.style.width = pct + '%';
+        const pasa = pct >= puePct;
+        if (pasa) silencioHold = 6;
+        else if (silencioHold > 0) silencioHold--;
+        niv.style.background = (silencioHold > 0) ? '#22c55e' : '#475569';
         const r16 = remuestrear16k(datos, ctx.sampleRate);
-        for (let i = 0; i < r16.length; i++) cola.push(r16[i]);
+        for (let i = 0; i < r16.length; i++) {
+          cola.push(silencioHold > 0 ? Math.max(-1, Math.min(1, r16[i] * gan)) : 0.0);
+        }
         while (cola.length >= 1600) {
           const bloque = new Float32Array(cola.splice(0, 1600));
           ws.send(bloque.buffer);
