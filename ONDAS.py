@@ -4371,12 +4371,10 @@ HTML_MICRO_MOVIL = """<!doctype html>
   #btn { width: 210px; height: 210px; border-radius: 50%; border: none; background: #8b5cf6; color: #fff; font-size: 1.35rem; font-weight: 700; cursor: pointer; box-shadow: 0 12px 35px rgba(139,92,246,.45); transition: transform .12s, background .2s; }
   #btn:active { transform: scale(.95); }
   #btn.on { background: #ef4444; box-shadow: 0 12px 40px rgba(239,68,68,.55); }
-  .barra { width: 260px; height: 14px; background: #1e293b; border-radius: 99px; overflow: hidden; margin-top: 24px; position: relative; }
+  .barra { width: 260px; height: 14px; background: #1e293b; border-radius: 99px; overflow: hidden; margin-top: 24px; }
   #nivel { width: 0%; height: 100%; background: #22c55e; transition: width 60ms linear; }
-  #marca { position: absolute; top: 0; bottom: 0; width: 3px; background: #facc15; left: 18%; }
   .ctrl { width: 260px; margin-top: 16px; text-align: left; background: #1e293b; padding: 12px 14px; border-radius: 12px; }
-  .ctrl label { display: flex; justify-content: space-between; font-size: .88rem; color: #cbd5e1; margin-bottom: 4px; }
-  .ctrl input[type=range] { width: 100%; accent-color: #8b5cf6; margin-bottom: 10px; }
+  .ctrl label { display: block; font-size: .88rem; color: #cbd5e1; margin-bottom: 6px; }
   p.tip { color: #64748b; font-size: .85rem; margin-top: 18px; max-width: 320px; }
 </style>
 </head>
@@ -4384,47 +4382,25 @@ HTML_MICRO_MOVIL = """<!doctype html>
   <h1>🎙️ ONDAS v3</h1>
   <div id="estado">Pulsa para usar el micro del móvil</div>
   <button id="btn">Micro ON</button>
-  <div class="barra"><div id="nivel"></div><div id="marca"></div></div>
+  <div class="barra"><div id="nivel"></div></div>
   <div class="ctrl">
-    <label><span>Nombre de este micro</span></label>
-    <input id="inNom" type="text" placeholder="ej. movil_victor" style="width:100%;padding:6px 8px;margin-bottom:10px;border-radius:6px;border:none;background:#0f172a;color:#f8fafc;">
-    <label><span>Ganancia micro</span><b id="vGan">100%</b></label>
-    <input id="slGan" type="range" min="20" max="150" value="100">
-    <label><span>Filtro ruido (puerta)</span><b id="vPue">4%</b></label>
-    <input id="slPue" type="range" min="0" max="40" value="4">
+    <label>Nombre de este micro (opcional)</label>
+    <input id="inNom" type="text" placeholder="ej. movil_victor" style="width:100%;padding:8px 10px;border-radius:6px;border:none;background:#0f172a;color:#f8fafc;font-size:.95rem;">
   </div>
-  <p class="tip">Mantén el filtro bajito (0-6%) para que nunca corte sílabas; súbelo solo si hay mucho ruido ambiente.</p>
+  <p class="tip">Ajuste y balanceo 100% automáticos en ONDAS. Puedes dejar el micro del PC y varios móviles activos a la vez.</p>
 <script>
 let ws = null, ctx = null, proc = null, src = null, stream = null, activo = false;
 let cola = [];
-let silencioHold = 0;
 const btn = document.getElementById('btn');
 const est = document.getElementById('estado');
 const niv = document.getElementById('nivel');
-const marca = document.getElementById('marca');
-const slGan = document.getElementById('slGan');
-const slPue = document.getElementById('slPue');
 const inNom = document.getElementById('inNom');
-const vGan = document.getElementById('vGan');
-const vPue = document.getElementById('vPue');
 
-if (localStorage.getItem('ondas_gan_v2')) slGan.value = localStorage.getItem('ondas_gan_v2');
-if (localStorage.getItem('ondas_pue_v2')) slPue.value = localStorage.getItem('ondas_pue_v2');
 if (localStorage.getItem('ondas_nom')) inNom.value = localStorage.getItem('ondas_nom');
 inNom.oninput = () => {
   localStorage.setItem('ondas_nom', inNom.value.trim());
   if (ws && ws.readyState === 1 && inNom.value.trim()) ws.send('ID:' + inNom.value.trim());
 };
-function actSliders() {
-  vGan.textContent = slGan.value + '%';
-  vPue.textContent = slPue.value + '%';
-  marca.style.left = slPue.value + '%';
-  localStorage.setItem('ondas_gan_v2', slGan.value);
-  localStorage.setItem('ondas_pue_v2', slPue.value);
-}
-slGan.oninput = actSliders;
-slPue.oninput = actSliders;
-actSliders();
 
 function remuestrear16k(input, srOrig) {
   if (srOrig === 16000) return input;
@@ -4470,31 +4446,19 @@ async function iniciar() {
       if (inNom.value.trim()) ws.send('ID:' + inNom.value.trim());
       btn.classList.add('on');
       btn.textContent = 'Micro OFF';
-      est.textContent = '● Conectado — enviando voz a ONDAS';
+      est.textContent = '● Conectado — ajuste automático activo';
       ctx = new (window.AudioContext || window.webkitAudioContext)();
       src = ctx.createMediaStreamSource(stream);
       proc = ctx.createScriptProcessor(2048, 1, 1);
       proc.onaudioprocess = (ev) => {
         if (!activo || !ws || ws.readyState !== 1) return;
         const datos = ev.inputBuffer.getChannelData(0);
-        const gan = parseFloat(slGan.value) / 100.0;
-        const puePct = parseFloat(slPue.value);
         let suma = 0;
-        for (let i = 0; i < datos.length; i++) {
-          const v = datos[i] * gan;
-          suma += v * v;
-        }
+        for (let i = 0; i < datos.length; i++) suma += datos[i] * datos[i];
         const rms = Math.sqrt(suma / datos.length);
-        const pct = Math.min(100, Math.round(rms * 360));
-        niv.style.width = pct + '%';
-        const pasa = (puePct <= 0) || (pct >= puePct);
-        if (pasa) silencioHold = 14;
-        else if (silencioHold > 0) silencioHold--;
-        niv.style.background = (silencioHold > 0) ? '#22c55e' : '#475569';
+        niv.style.width = Math.min(100, Math.round(rms * 360)) + '%';
         const r16 = remuestrear16k(datos, ctx.sampleRate);
-        for (let i = 0; i < r16.length; i++) {
-          cola.push(silencioHold > 0 ? Math.max(-1, Math.min(1, r16[i] * gan)) : 0.0);
-        }
+        for (let i = 0; i < r16.length; i++) cola.push(r16[i]);
         while (cola.length >= 1600) {
           const bloque = new Float32Array(cola.splice(0, 1600));
           ws.send(bloque.buffer);
