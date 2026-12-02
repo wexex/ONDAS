@@ -287,8 +287,8 @@ class ConfigOndas:
         self.max_lineas_log = max(200, self.parser.getint("registro", "max_lineas_log", fallback=2000))
         self.micro_movil = self.parser.getboolean("movil", "activo", fallback=True)
         self.puerto_movil = max(1024, min(65535, self.parser.getint("movil", "puerto", fallback=8765)))
-        self.movil_ganancia_auto_max = max(1.0, self.parser.getfloat("movil", "ganancia_auto_max", fallback=8.0))
-        self.movil_umbral_vad_mult = max(1.2, self.parser.getfloat("movil", "umbral_vad_mult", fallback=2.6))
+        self.movil_ganancia_auto_max = max(1.0, self.parser.getfloat("movil", "ganancia_auto_max", fallback=25.0))
+        self.movil_umbral_vad_mult = max(1.2, self.parser.getfloat("movil", "umbral_vad_mult", fallback=2.0))
         self.movil_filtros_auto = self.parser.getboolean("movil", "filtros_auto", fallback=False)
 
     def guardar_comandos(
@@ -4280,12 +4280,12 @@ HTML_MICRO_MOVIL = """<!doctype html>
   <button id="btn">Micro ON</button>
   <div class="barra"><div id="nivel"></div><div id="marca"></div></div>
   <div class="ctrl">
-    <label><span>Ganancia micro</span><b id="vGan">55%</b></label>
-    <input id="slGan" type="range" min="10" max="120" value="55">
-    <label><span>Filtro ruido (puerta)</span><b id="vPue">18%</b></label>
-    <input id="slPue" type="range" min="0" max="60" value="18">
+    <label><span>Ganancia micro</span><b id="vGan">100%</b></label>
+    <input id="slGan" type="range" min="20" max="150" value="100">
+    <label><span>Filtro ruido (puerta)</span><b id="vPue">4%</b></label>
+    <input id="slPue" type="range" min="0" max="40" value="4">
   </div>
-  <p class="tip">Ajusta el filtro hasta que el ruido de fondo quede a la izquierda de la marca amarilla y solo tu voz la supere.</p>
+  <p class="tip">Mantén el filtro bajito (0-6%) para que nunca corte sílabas; súbelo solo si hay mucho ruido ambiente.</p>
 <script>
 let ws = null, ctx = null, proc = null, src = null, stream = null, activo = false;
 let cola = [];
@@ -4299,14 +4299,14 @@ const slPue = document.getElementById('slPue');
 const vGan = document.getElementById('vGan');
 const vPue = document.getElementById('vPue');
 
-if (localStorage.getItem('ondas_gan')) slGan.value = localStorage.getItem('ondas_gan');
-if (localStorage.getItem('ondas_pue')) slPue.value = localStorage.getItem('ondas_pue');
+if (localStorage.getItem('ondas_gan_v2')) slGan.value = localStorage.getItem('ondas_gan_v2');
+if (localStorage.getItem('ondas_pue_v2')) slPue.value = localStorage.getItem('ondas_pue_v2');
 function actSliders() {
   vGan.textContent = slGan.value + '%';
   vPue.textContent = slPue.value + '%';
   marca.style.left = slPue.value + '%';
-  localStorage.setItem('ondas_gan', slGan.value);
-  localStorage.setItem('ondas_pue', slPue.value);
+  localStorage.setItem('ondas_gan_v2', slGan.value);
+  localStorage.setItem('ondas_pue_v2', slPue.value);
 }
 slGan.oninput = actSliders;
 slPue.oninput = actSliders;
@@ -4372,8 +4372,8 @@ async function iniciar() {
         const rms = Math.sqrt(suma / datos.length);
         const pct = Math.min(100, Math.round(rms * 360));
         niv.style.width = pct + '%';
-        const pasa = pct >= puePct;
-        if (pasa) silencioHold = 6;
+        const pasa = (puePct <= 0) || (pct >= puePct);
+        if (pasa) silencioHold = 14;
         else if (silencioHold > 0) silencioHold--;
         niv.style.background = (silencioHold > 0) ? '#22c55e' : '#475569';
         const r16 = remuestrear16k(datos, ctx.sampleRate);
