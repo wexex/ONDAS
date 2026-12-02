@@ -4,5 +4,7 @@ __pycache__/
 *.mp3
 *.onnx
 modelo_vosk/
+modelo_whisper/
+REGISTROS/
 .venv/
 venv/

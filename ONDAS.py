@@ -38,6 +38,11 @@ import vosk
 from PIL import Image, ImageDraw
 from scipy import signal
 
+try:
+    from faster_whisper import WhisperModel
+except Exception:
+    WhisperModel = None
+
 
 # =============================================================================
 # Lectura y guardado de config.conf
@@ -46,8 +51,11 @@ from scipy import signal
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.conf"
 MODELO_VOSK_DIR = BASE_DIR / "modelo_vosk"
+MODELO_WHISPER_DIR = BASE_DIR / "modelo_whisper"
 MODELO_SONIDOS_DIR = BASE_DIR / "modelo_sonidos"
+REGISTROS_DIR = BASE_DIR / "REGISTROS"
 CACHE_VOSK_DIR = Path.home() / ".cache" / "vosk"
+CACHE_HF_DIR = Path.home() / ".cache" / "huggingface" / "hub"
 
 
 def _parsear_rgba(texto, defecto):
@@ -106,10 +114,12 @@ class ConfigOndas:
         )
 
         self.escuchar_habilitado = self.parser.getboolean("escuchar", "habilitado", fallback=True)
+        self.motor_stt = e.get("motor_stt", "auto").strip().lower()
         self.frecuencia_muestreo = self.parser.getint("escuchar", "frecuencia_muestreo", fallback=16000)
         self.ganancia_auto_max = self.parser.getfloat("escuchar", "ganancia_auto_max", fallback=80.0)
         self.filtros_auto = self.parser.getboolean("escuchar", "filtros_auto", fallback=True)
         self.incluir_cabecera_voz = self.parser.getboolean("escuchar", "incluir_cabecera_voz", fallback=False)
+        self.mostrar_duracion = self.parser.getboolean("escuchar", "mostrar_duracion", fallback=True)
         self.sensibilidad_texto = max(0.3, min(3.0, self.parser.getfloat("escuchar", "sensibilidad_texto", fallback=1.0)))
         self.pausa_corta_s = max(0.10, self.parser.getfloat("escuchar", "pausa_corta_s", fallback=0.30))
         self.pausa_larga_s = max(self.pausa_corta_s + 0.10, self.parser.getfloat("escuchar", "pausa_larga_s", fallback=0.65))
@@ -137,6 +147,8 @@ class ConfigOndas:
             "desactivado": (_parsear_rgba(c.get("escuchar_desactivado", ""), (75, 85, 99, 230)), gris_claro),
         }
 
+        self.guardar_log = self.parser.getboolean("registro", "guardar_log", fallback=True)
+
     def guardar_preferencias(
         self,
         hablar_habilitado,
@@ -162,6 +174,27 @@ class ConfigOndas:
 
 
 CFG = ConfigOndas()
+
+_LOCK_LOG = threading.Lock()
+
+
+def registrar(categoria, mensaje):
+    """Guarda cualquier evento, transcripcion, metrica o error en REGISTROS/ondas_YYYYMMDD.log."""
+    if not CFG.guardar_log:
+        return
+    try:
+        ahora = time.localtime()
+        fecha_archivo = time.strftime("%Y%m%d", ahora)
+        marca = time.strftime("%Y-%m-%d %H:%M:%S", ahora)
+        REGISTROS_DIR.mkdir(parents=True, exist_ok=True)
+        ruta_log = REGISTROS_DIR / f"ondas_{fecha_archivo}.log"
+        texto_limpio = str(mensaje).replace("\r\n", " | ").replace("\n", " | ")
+        linea = f"[{marca}] [{categoria}] {texto_limpio}\n"
+        with _LOCK_LOG:
+            with open(ruta_log, "a", encoding="utf-8") as fh:
+                fh.write(linea)
+    except Exception:
+        pass
 
 
 # =============================================================================
@@ -678,6 +711,8 @@ class AnalizadorVoz:
         }
 
     def _accion_rol_sonido(self, nombre, datos=None):
+        if not ACCIONES_ROL:
+            _cargar_mapa_clases_es()
         base = ACCIONES_ROL.get(nombre)
         if not base:
             base = f"sonido de {nombre.lower().replace('_', ' ')}"
@@ -806,7 +841,9 @@ class AnalizadorVoz:
         es_muy_fuerte = vol_db >= -10.5
 
         if es_susurro or vol_db < -34.0:
-            res = f"*susurra* ({txt.lower()}...)"
+            # Limpiar parentesis individuales internos para evitar ((palabra...)...)
+            txt_sus = re.sub(r"\(([^()]+?)\.\.\.\)", r"\1", txt)
+            res = f"*susurra* ({txt_sus.lower()}...)"
         elif es_pregunta and es_fuerte:
             res = f"¡¿{txt}?!"
         elif es_pregunta:
@@ -1009,7 +1046,7 @@ class AnalizadorVoz:
             resultado = f"{self._accion_rol_sonido(eventos_junto_voz[0][0], None)} {resultado}"
         return resultado
 
-    def formatear_salida(self, texto, datos, sonidos=None, audio=None, palabras_ts=None, eventos_ts=None):
+    def formatear_salida(self, texto, datos, sonidos=None, audio=None, palabras_ts=None, eventos_ts=None, duracion_s=None):
         lineas = []
 
         if CFG.incluir_cabecera_voz:
@@ -1031,6 +1068,10 @@ class AnalizadorVoz:
             texto, datos, sonidos, audio=audio, palabras_ts=palabras_ts, eventos_ts=eventos_ts
         )
         if texto_rol:
+            if CFG.mostrar_duracion:
+                dur = duracion_s if duracion_s is not None else (datos.get("duracion_s") if datos else None)
+                if dur is not None and dur > 0:
+                    texto_rol = f"{texto_rol} {max(1, int(round(dur)))}s"
             lineas.append(texto_rol)
 
         return "\n".join(lineas)
@@ -1272,6 +1313,7 @@ class MotorEscuchar:
         self._stream = None
         self._bloques = []
         self._modelo = None
+        self._modelo_whisper = None
         self._lock = threading.Lock()
         self._lock_modelo = threading.Lock()
         self._analizador = AnalizadorVoz(FRECUENCIA_MUESTREO)
@@ -1292,6 +1334,13 @@ class MotorEscuchar:
         threading.Thread(target=self._precargar_silencioso, daemon=True).start()
 
     def _precargar_silencioso(self):
+        if CFG.motor_stt in ("auto", "whisper"):
+            try:
+                if self._buscar_modelo_whisper_local() is not None:
+                    self._sonidos.cargar()
+                    return
+            except Exception:
+                pass
         try:
             self._buscar_modelo_local()
         except Exception:
@@ -1300,6 +1349,97 @@ class MotorEscuchar:
             self._sonidos.cargar()
         except Exception:
             pass
+
+    def _buscar_modelo_whisper_local(self):
+        if WhisperModel is None:
+            return None
+        with self._lock_modelo:
+            if self._modelo_whisper is not None:
+                return self._modelo_whisper
+
+            candidatos = []
+            if MODELO_WHISPER_DIR.is_dir():
+                if (MODELO_WHISPER_DIR / "model.bin").is_file():
+                    candidatos.append(MODELO_WHISPER_DIR)
+                else:
+                    for sub in sorted(MODELO_WHISPER_DIR.iterdir()):
+                        if sub.is_dir() and (sub / "model.bin").is_file():
+                            candidatos.append(sub)
+
+            if not candidatos and CACHE_HF_DIR.is_dir():
+                for repo in sorted(CACHE_HF_DIR.glob("models--Systran--faster-whisper-*")):
+                    snaps = repo / "snapshots"
+                    if snaps.is_dir():
+                        for snap in sorted(snaps.iterdir()):
+                            if snap.is_dir() and (snap / "model.bin").is_file():
+                                candidatos.append(snap)
+
+            if not candidatos:
+                return None
+
+            # CPU int8: 100% offline, rapido y sin tocar VRAM de la GPU
+            self._modelo_whisper = WhisperModel(
+                str(candidatos[0]),
+                device="cpu",
+                compute_type="int8",
+                local_files_only=True,
+            )
+            registrar("SISTEMA", f"Modelo faster-whisper local cargado: {candidatos[0]}")
+            return self._modelo_whisper
+
+    def _transcribir_whisper(self, audio_f32):
+        modelo = self._buscar_modelo_whisper_local()
+        if modelo is None:
+            return None, None
+        segmentos, _ = modelo.transcribe(
+            audio_f32,
+            language="es",
+            beam_size=3,
+            word_timestamps=True,
+            vad_filter=False,
+        )
+        trozos = []
+        palabras_ts = []
+        for seg in segmentos:
+            t_seg = (seg.text or "").strip()
+            if t_seg:
+                trozos.append(t_seg)
+            if seg.words:
+                for w in seg.words:
+                    pal = re.sub(r"^[¿¡\"'(\[]+|[.,;:!?\"')\]…]+$", "", (w.word or "").strip())
+                    if pal:
+                        palabras_ts.append({
+                            "word": pal,
+                            "start": float(w.start),
+                            "end": float(w.end),
+                        })
+        return " ".join(trozos).strip(), palabras_ts
+
+    def _transcribir_vosk(self, audio_i16):
+        modelo = self._buscar_modelo_local()
+        rec = vosk.KaldiRecognizer(modelo, FRECUENCIA_MUESTREO)
+        rec.SetWords(True)
+
+        tam_trozo = 8000
+        trozos_texto = []
+        palabras_ts = []
+        for i in range(0, len(audio_i16), tam_trozo):
+            if rec.AcceptWaveform(audio_i16[i:i + tam_trozo].tobytes()):
+                res_p = json.loads(rec.Result())
+                t_p = res_p.get("text", "").strip()
+                if t_p:
+                    trozos_texto.append(t_p)
+                if res_p.get("result"):
+                    palabras_ts.extend(res_p["result"])
+
+        res = json.loads(rec.FinalResult())
+        t_fin = res.get("text", "").strip()
+        if t_fin:
+            trozos_texto.append(t_fin)
+        if res.get("result"):
+            palabras_ts.extend(res["result"])
+
+        return " ".join(trozos_texto).strip(), palabras_ts
 
     def _buscar_modelo_local(self):
         with self._lock_modelo:
@@ -1371,9 +1511,11 @@ class MotorEscuchar:
             )
             self.grabando = True
             self._stream.start()
-        except Exception:
+            registrar("ESCUCHAR", "Inicio de grabacion")
+        except Exception as e:
             self.grabando = False
             self._stream = None
+            registrar("ERROR", f"Error al iniciar microfono: {e}")
         self.al_cambiar_estado()
 
     def _cerrar_stream(self):
@@ -1403,6 +1545,7 @@ class MotorEscuchar:
     def _hilo_procesar(self, bloques):
         try:
             audio_bruto = np.concatenate(bloques, axis=0).flatten()
+            duracion_total = len(audio_bruto) / float(FRECUENCIA_MUESTREO)
             # Recortar los ultimos 0.18 s (clic del raton al parar la grabacion)
             if len(audio_bruto) > int(FRECUENCIA_MUESTREO * 0.65):
                 audio_bruto = audio_bruto[:-int(FRECUENCIA_MUESTREO * 0.18)]
@@ -1427,31 +1570,18 @@ class MotorEscuchar:
 
             audio_i16 = np.clip(audio_vosk * 32767.0, -32768, 32767).astype(np.int16)
 
-            modelo = self._buscar_modelo_local()
-            rec = vosk.KaldiRecognizer(modelo, FRECUENCIA_MUESTREO)
-            rec.SetWords(True)
-
-            # Alimentar por trozos recogiendo TODOS los segmentos y timestamps por palabra
-            tam_trozo = 8000
-            trozos_texto = []
+            motor_usado = "vosk"
+            texto = ""
             palabras_ts = []
-            for i in range(0, len(audio_i16), tam_trozo):
-                if rec.AcceptWaveform(audio_i16[i:i + tam_trozo].tobytes()):
-                    res_p = json.loads(rec.Result())
-                    t_p = res_p.get("text", "").strip()
-                    if t_p:
-                        trozos_texto.append(t_p)
-                    if res_p.get("result"):
-                        palabras_ts.extend(res_p["result"])
+            if CFG.motor_stt in ("auto", "whisper"):
+                texto_w, pals_w = self._transcribir_whisper(audio_vosk)
+                if texto_w is not None:
+                    motor_usado = "whisper"
+                    texto = texto_w
+                    palabras_ts = pals_w
 
-            res = json.loads(rec.FinalResult())
-            t_fin = res.get("text", "").strip()
-            if t_fin:
-                trozos_texto.append(t_fin)
-            if res.get("result"):
-                palabras_ts.extend(res["result"])
-
-            texto = " ".join(trozos_texto).strip()
+            if motor_usado != "whisper":
+                texto, palabras_ts = self._transcribir_vosk(audio_i16)
 
             datos_voz = self._analizador.analizar(audio_analisis, texto)
             sonidos, eventos_ts = self._sonidos.clasificar_temporal(
@@ -1464,12 +1594,25 @@ class MotorEscuchar:
                 audio=audio_analisis,
                 palabras_ts=palabras_ts,
                 eventos_ts=eventos_ts,
+                duracion_s=duracion_total,
+            )
+
+            resumen_voz = (
+                f"tono={datos_voz['tono_hz']}Hz({datos_voz['registro']},{datos_voz['contorno']}) "
+                f"vol={datos_voz['volumen_db']}dB(pico={datos_voz['pico_db']}dB,din={datos_voz['dinamica_db']}dB) "
+                f"ritmo={datos_voz['pal_s']}pal/s calidad={datos_voz['calidad']} exp={datos_voz['expresion']}"
+            ) if datos_voz else "sin_datos"
+            registrar(
+                "ESCUCHAR",
+                f"stt={motor_usado} dur={duracion_total:.2f}s gan={ganancia:.1f}x filtros_auto={self.filtros_auto} | "
+                f"texto_bruto='{texto}' | sonidos={sonidos} | eventos={eventos_ts} | "
+                f"metricas=({resumen_voz}) | salida='{salida}'",
             )
 
             if salida and self.habilitado:
                 pyperclip.copy(salida)
-        except Exception:
-            pass
+        except Exception as e:
+            registrar("ERROR", f"Error al procesar audio en ESCUCHAR: {e}")
         finally:
             self.procesando = False
             self.al_cambiar_estado()
@@ -1671,10 +1814,12 @@ class MotorHablar:
             self._evento_parar.clear()
             self.hablando = True
             self.al_cambiar_estado()
+            registrar("HABLAR", f"Inicio reproduccion vol={self.volumen_pct}% segmentos={len(segmentos)} | texto='{texto.strip()}'")
             threading.Thread(target=self._hilo_hablar, args=(segmentos,), daemon=True).start()
 
     def _solicitar_parada(self):
         self._evento_parar.set()
+        registrar("HABLAR", "Parada solicitada por usuario")
         if self._mixer_listo:
             try:
                 pygame.mixer.music.stop()
@@ -1771,8 +1916,9 @@ class MotorHablar:
                 except OSError:
                     pass
                 ruta_tmp = None
-        except Exception:
-            pass
+            registrar("HABLAR", "Fin reproduccion" if not self._evento_parar.is_set() else "Reproduccion detenida")
+        except Exception as e:
+            registrar("ERROR", f"Error en HABLAR: {e}")
         finally:
             if ruta_tmp and os.path.exists(ruta_tmp):
                 try:
@@ -1938,15 +2084,19 @@ class AppOndasTray:
             if cmd == CMD_TOGGLE_HABLAR:
                 self.hablar.alternar_habilitado()
                 self._guardar_preferencias()
+                registrar("CONFIG", f"HABLAR habilitado={self.hablar.habilitado}")
             elif cmd == CMD_TOGGLE_ESCUCHAR:
                 self.escuchar.alternar_habilitado()
                 self._guardar_preferencias()
+                registrar("CONFIG", f"ESCUCHAR habilitado={self.escuchar.habilitado}")
             elif cmd == CMD_TOGGLE_IGNORAR_SILENCIO:
                 self.escuchar.alternar_ignorar_silencio()
                 self._guardar_preferencias()
+                registrar("CONFIG", f"ignorar_silencio={self.escuchar.ignorar_silencio}")
             elif cmd == CMD_TOGGLE_FILTROS_AUTO:
                 self.escuchar.alternar_filtros_auto()
                 self._guardar_preferencias()
+                registrar("CONFIG", f"filtros_auto={self.escuchar.filtros_auto}")
             elif cmd == CMD_CERRAR_AMBOS:
                 self.cerrar()
             else:
@@ -1954,6 +2104,7 @@ class AppOndasTray:
                     if cmd == cid:
                         self.hablar.establecer_volumen(pct)
                         self._guardar_preferencias()
+                        registrar("CONFIG", f"HABLAR volumen={pct}%")
                         return 0
             return 0
 
@@ -1964,6 +2115,7 @@ class AppOndasTray:
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
     def cerrar(self):
+        registrar("SISTEMA", "Cierre de ONDAS (Hablar y Escuchar)")
         self.hablar.detener_todo()
         self.escuchar.detener_todo()
         self._quitar_iconos()
@@ -1973,6 +2125,12 @@ class AppOndasTray:
             self.hwnd = None
 
     def ejecutar(self):
+        registrar(
+            "SISTEMA",
+            f"Inicio de ONDAS | hablar={self.hablar.habilitado}({self.hablar.volumen_pct}%) "
+            f"escuchar={self.escuchar.habilitado} filtros_auto={self.escuchar.filtros_auto} "
+            f"ignorar_silencio={self.escuchar.ignorar_silencio}",
+        )
         hinst = kernel32.GetModuleHandleW(None)
         nombre_clase = "ONDAS_TRAY_CLASE"
 
