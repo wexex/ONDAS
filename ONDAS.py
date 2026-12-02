@@ -208,22 +208,141 @@ class ConfigOndas:
         self.auto_pegar_dictado = self.parser.getboolean("comandos", "auto_pegar_dictado", fallback=True)
         self.escritura_directo = self.parser.getboolean("comandos", "escritura_directo", fallback=True)
         self.sonido_confirmacion = self.parser.getboolean("comandos", "sonido_confirmacion", fallback=True)
+        self.cmd_activar_comandos = _parsear_lista_comandos(
+            cmd.get("activar_comandos", "escuchar, escucha")
+        )
+        self.cmd_salir_comandos = _parsear_lista_comandos(
+            cmd.get("salir_comandos", "salir, apagar micro, cerrar micro, cerrar microfono, dejar de escuchar, deja de escuchar")
+        )
         self.cmd_abrir_micro = _parsear_lista_comandos(
-            cmd.get("abrir_micro", "escuchar, escucha, abrir micro, abre micro, abrir microfono, abre microfono, empezar a escuchar")
+            cmd.get("abrir_micro", "escribir, escribe, dictar")
         )
         self.cmd_cerrar_micro = _parsear_lista_comandos(
-            cmd.get(
-                "cerrar_micro",
-                "parar micro, para micro, parar microfono, para microfono, cerrar micro, cierra micro, "
-                "cerrar microfono, cierra microfono, quitar micro, quitar microfono, callar micro, calla micro, "
-                "para escuchar, parar escuchar, dejar de escuchar, deja de escuchar",
-            )
+            cmd.get("cerrar_micro", "fin, terminar, parar escribir")
         )
         self.cmd_copiar = _parsear_lista_comandos(cmd.get("copiar", "copiar, copia"))
         self.cmd_pegar = _parsear_lista_comandos(cmd.get("pegar", "pegar, pega"))
         self.cmd_enter = _parsear_lista_comandos(cmd.get("enter", "enter, intro, enviar"))
+        self.cmd_enviar_en_escritura = _parsear_lista_comandos(
+            cmd.get("enviar_en_escritura", "enviar, envia, enviar esto, pulsar enter, dale enter")
+        )
+        self.cmd_salto_en_escritura = _parsear_lista_comandos(
+            cmd.get("salto_en_escritura", "saltar linea, salta linea, salto de linea, nueva linea, punto y aparte")
+        )
+        self.cmd_deletrear_en_escritura = _parsear_lista_comandos(
+            cmd.get("deletrear_en_escritura", "deletrear, deletrea, letra por letra")
+        )
+        self.cmd_borrar = _parsear_lista_comandos(cmd.get("borrar", "borrar, borra, borrar palabra, deshacer"))
+        self.cmd_borrar_en_escritura = _parsear_lista_comandos(
+            cmd.get("borrar_en_escritura", "borrar eso, borrar esto, borra eso, borra esto")
+        )
+        self.cmd_reproducir = _parsear_lista_comandos(cmd.get("reproducir", "reproducir, lee, leer, hablar"))
+        self.cmd_parar_voz = _parsear_lista_comandos(cmd.get("parar_voz", "para, parar, calla, stop, detener"))
+        self.cmd_cambiar_ventana = _parsear_lista_comandos(
+            cmd.get("cambiar_ventana", "cambiar ventana, cambia ventana, otra ventana, siguiente ventana")
+        )
+
+        self.cmd_activos = {
+            "escribir": self.parser.getboolean("panel_comandos", "escribir_activo", fallback=True),
+            "copiar": self.parser.getboolean("panel_comandos", "copiar_activo", fallback=True),
+            "pegar": self.parser.getboolean("panel_comandos", "pegar_activo", fallback=True),
+            "enter": self.parser.getboolean("panel_comandos", "enter_activo", fallback=True),
+            "borrar": self.parser.getboolean("panel_comandos", "borrar_activo", fallback=True),
+            "reproducir": self.parser.getboolean("panel_comandos", "reproducir_activo", fallback=True),
+            "parar_voz": self.parser.getboolean("panel_comandos", "parar_voz_activo", fallback=True),
+            "cambiar_ventana": self.parser.getboolean("panel_comandos", "cambiar_ventana_activo", fallback=True),
+        }
+
+        self.comandos_extra = []
+        if "comandos_extra" in self.parser:
+            for nombre_k, val_k in self.parser["comandos_extra"].items():
+                partes = [p.strip() for p in str(val_k).split("|")]
+                if len(partes) >= 3:
+                    frases_raw, tipo_c, valor_c = partes[0], partes[1].lower(), partes[2]
+                    activo_c = True if len(partes) < 4 else (partes[3].lower() != "false")
+                    frases_t = _parsear_lista_comandos(frases_raw)
+                    if frases_t:
+                        self.comandos_extra.append({
+                            "nombre": nombre_k.strip(),
+                            "frases": frases_t,
+                            "frases_raw": frases_raw,
+                            "tipo": tipo_c,
+                            "valor": valor_c,
+                            "activo": activo_c,
+                        })
 
         self.guardar_log = self.parser.getboolean("registro", "guardar_log", fallback=True)
+        self.max_lineas_log = max(200, self.parser.getint("registro", "max_lineas_log", fallback=2000))
+
+    def guardar_comandos(
+        self,
+        abrir_raw,
+        cerrar_raw,
+        copiar_raw,
+        pegar_raw,
+        enter_raw,
+        borrar_raw,
+        reproducir_raw,
+        parar_voz_raw,
+        cambiar_ventana_raw,
+        activos,
+        comandos_extra,
+    ):
+        if "comandos" not in self.parser:
+            self.parser["comandos"] = {}
+        if "panel_comandos" not in self.parser:
+            self.parser["panel_comandos"] = {}
+        self.parser["comandos"]["abrir_micro"] = abrir_raw.strip() or "escribir"
+        self.parser["comandos"]["cerrar_micro"] = cerrar_raw.strip() or "fin"
+        self.parser["comandos"]["copiar"] = copiar_raw.strip() or "copiar"
+        self.parser["comandos"]["pegar"] = pegar_raw.strip() or "pegar"
+        self.parser["comandos"]["enter"] = enter_raw.strip() or "enter"
+        self.parser["comandos"]["borrar"] = borrar_raw.strip() or "borrar"
+        self.parser["comandos"]["reproducir"] = reproducir_raw.strip() or "reproducir"
+        self.parser["comandos"]["parar_voz"] = parar_voz_raw.strip() or "para"
+        self.parser["comandos"]["cambiar_ventana"] = cambiar_ventana_raw.strip() or "cambiar ventana"
+
+        for clave in ("escribir", "copiar", "pegar", "enter", "borrar", "reproducir", "parar_voz", "cambiar_ventana"):
+            est = bool(activos.get(clave, True))
+            self.cmd_activos[clave] = est
+            self.parser["panel_comandos"][f"{clave}_activo"] = "true" if est else "false"
+
+        self.parser["comandos_extra"] = {}
+        nueva_lista = []
+        for item in comandos_extra:
+            nom = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(item.get("nombre", "")).strip()).lower()
+            frases_r = str(item.get("frases_raw", "")).strip()
+            tipo_c = str(item.get("tipo", "texto")).strip().lower()
+            val_c = str(item.get("valor", "")).strip()
+            act_c = bool(item.get("activo", True))
+            frases_t = _parsear_lista_comandos(frases_r)
+            if nom and frases_t and val_c:
+                self.parser["comandos_extra"][nom] = f"{frases_r} | {tipo_c} | {val_c} | {'true' if act_c else 'false'}"
+                nueva_lista.append({
+                    "nombre": nom,
+                    "frases": frases_t,
+                    "frases_raw": frases_r,
+                    "tipo": tipo_c,
+                    "valor": val_c,
+                    "activo": act_c,
+                })
+
+        self.cmd_abrir_micro = _parsear_lista_comandos(self.parser["comandos"]["abrir_micro"])
+        self.cmd_cerrar_micro = _parsear_lista_comandos(self.parser["comandos"]["cerrar_micro"])
+        self.cmd_copiar = _parsear_lista_comandos(self.parser["comandos"]["copiar"])
+        self.cmd_pegar = _parsear_lista_comandos(self.parser["comandos"]["pegar"])
+        self.cmd_enter = _parsear_lista_comandos(self.parser["comandos"]["enter"])
+        self.cmd_borrar = _parsear_lista_comandos(self.parser["comandos"]["borrar"])
+        self.cmd_reproducir = _parsear_lista_comandos(self.parser["comandos"]["reproducir"])
+        self.cmd_parar_voz = _parsear_lista_comandos(self.parser["comandos"]["parar_voz"])
+        self.cmd_cambiar_ventana = _parsear_lista_comandos(self.parser["comandos"]["cambiar_ventana"])
+        self.comandos_extra = nueva_lista
+
+        try:
+            with open(self.ruta, "w", encoding="utf-8") as fh:
+                self.parser.write(fh)
+        except Exception:
+            pass
 
     def guardar_preferencias(
         self,
@@ -262,10 +381,12 @@ class ConfigOndas:
 CFG = ConfigOndas()
 
 _LOCK_LOG = threading.Lock()
+_LOG_ESCRITURAS = 0
 
 
 def registrar(categoria, mensaje):
-    """Guarda cualquier evento, transcripcion, metrica o error en REGISTROS/ondas_YYYYMMDD.log."""
+    """Guarda eventos en REGISTROS/ondas_YYYYMMDD.log; al llegar a max_lineas_log elimina la mitad antigua."""
+    global _LOG_ESCRITURAS
     if not CFG.guardar_log:
         return
     try:
@@ -279,6 +400,14 @@ def registrar(categoria, mensaje):
         with _LOCK_LOG:
             with open(ruta_log, "a", encoding="utf-8") as fh:
                 fh.write(linea)
+            _LOG_ESCRITURAS += 1
+            if _LOG_ESCRITURAS % 20 == 0 and CFG.max_lineas_log > 0:
+                with open(ruta_log, "r", encoding="utf-8", errors="replace") as fh:
+                    lineas = fh.readlines()
+                if len(lineas) >= CFG.max_lineas_log:
+                    conservar = max(1, CFG.max_lineas_log // 2)
+                    with open(ruta_log, "w", encoding="utf-8") as fh:
+                        fh.writelines(lineas[-conservar:])
     except Exception:
         pass
 
@@ -334,13 +463,20 @@ CMD_TOGGLE_COMANDOS_VOZ = 2006
 CMD_TOGGLE_AUTO_PEGAR = 2007
 CMD_TOGGLE_MODO_RAPIDO = 2008
 CMD_TOGGLE_DIRECTO = 2009
+CMD_PANEL_COMANDOS = 2010
+CMD_REPRODUCIR_VOZ = 2011
 CMD_CERRAR_AMBOS = 2099
 
+VK_BACK = 0x08
+VK_TAB = 0x09
 VK_SHIFT = 0x10
 VK_CONTROL = 0x11
+VK_MENU = 0x12
+VK_LEFT = 0x25
 VK_RETURN = 0x0D
 VK_C = 0x43
 VK_V = 0x56
+KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
 INPUT_KEYBOARD = 1
@@ -518,6 +654,143 @@ def enviar_atajo_ctrl(vk_tecla):
         user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
     except Exception as e:
         registrar("ERROR", f"No se pudo enviar Ctrl+0x{vk_tecla:02X}: {e}")
+
+
+def ejecutar_atajo_texto(combo):
+    """Ejecuta un atajo escrito como 'ctrl+z', 'ctrl+a', 'enter', 'tab', 'esc' o 'borrar'."""
+    t = str(combo or "").strip().lower()
+    especiales = {"enter": 0x0D, "intro": 0x0D, "tab": 0x09, "esc": 0x1B, "borrar": 0x08, "supr": 0x2E}
+    if t in especiales:
+        enviar_tecla(especiales[t])
+        return
+    if t.startswith("ctrl+"):
+        resto = t[5:].strip()
+        if len(resto) == 1 and resto.isalnum():
+            enviar_atajo_ctrl(ord(resto.upper()))
+        elif resto in especiales:
+            enviar_atajo_ctrl(especiales[resto])
+
+
+def enfocar_caja_texto_ventana_activa():
+    """Usa Windows UI Automation para enfocar la caja de texto editable de la ventana activa."""
+    try:
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return False
+        env = os.environ.copy()
+        env["ONDAS_HWND"] = str(int(hwnd))
+        ps = (
+            "Add-Type -AssemblyName UIAutomationClient; "
+            "Add-Type -AssemblyName UIAutomationTypes; "
+            "$h = [IntPtr]([int64]$env:ONDAS_HWND); "
+            "$root = [System.Windows.Automation.AutomationElement]::FromHandle($h); "
+            "if (-not $root) { exit 0 }; "
+            "$cEdit = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit); "
+            "$cDoc = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document); "
+            "$cFoc = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsKeyboardFocusableProperty, $true); "
+            "$cEn = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsEnabledProperty, $true); "
+            "$orC = New-Object System.Windows.Automation.OrCondition($cEdit, $cDoc); "
+            "$andC = New-Object System.Windows.Automation.AndCondition(@($orC, $cFoc, $cEn)); "
+            "$items = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $andC); "
+            "$mejor = $null; $mejorScore = -1.0; "
+            "foreach ($el in $items) { "
+            "  try { "
+            "    if ($el.Current.IsOffscreen) { continue }; "
+            "    $r = $el.Current.BoundingRectangle; "
+            "    if ([double]::IsInfinity($r.Width) -or $r.Width -lt 40 -or $r.Height -lt 14) { continue }; "
+            "    $vp = $null; "
+            "    if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) { "
+            "      if ($vp.Current.IsReadOnly) { continue } "
+            "    }; "
+            "    $esEdit = ($el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit); "
+            "    $score = $r.Bottom + ($(if ($esEdit) { 2000.0 } else { 0.0 })); "
+            "    if ($score -gt $mejorScore) { $mejorScore = $score; $mejor = $el } "
+            "  } catch {} "
+            "}; "
+            "if ($mejor) { "
+            "  try { $mejor.SetFocus(); Write-Output ('OK:' + $mejor.Current.ControlType.ProgrammaticName) } catch { Write-Output 'ERR_FOCUS' } "
+            "}"
+        )
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps],
+            env=env,
+            creationflags=0x08000000,
+            capture_output=True,
+            text=True,
+            timeout=3.5,
+        )
+        salida = (res.stdout or "").strip()
+        if salida.startswith("OK:"):
+            registrar("COMANDO", f"Auto-foco caja de texto OK ({salida})")
+            return True
+    except Exception as e:
+        registrar("ERROR", f"Error en auto-foco UI Automation: {e}")
+    return False
+
+
+def enviar_alt_tab():
+    """Envia Alt+Tab para cambiar a la ventana anterior y enfoca su caja de texto via UI Automation."""
+    try:
+        scan_alt = user32.MapVirtualKeyW(VK_MENU, 0)
+        scan_tab = user32.MapVirtualKeyW(VK_TAB, 0)
+        user32.keybd_event(VK_MENU, scan_alt, 0, 0)
+        time.sleep(0.02)
+        user32.keybd_event(VK_TAB, scan_tab, 0, 0)
+        time.sleep(0.03)
+        user32.keybd_event(VK_TAB, scan_tab, KEYEVENTF_KEYUP, 0)
+        time.sleep(0.02)
+        user32.keybd_event(VK_MENU, scan_alt, KEYEVENTF_KEYUP, 0)
+
+        def _foco_despues():
+            time.sleep(0.20)
+            enfocar_caja_texto_ventana_activa()
+
+        threading.Thread(target=_foco_despues, daemon=True).start()
+    except Exception as e:
+        registrar("ERROR", f"No se pudo enviar Alt+Tab: {e}")
+
+
+def borrar_ultima_palabra_teclado():
+    """Borra la ultima palabra hacia la izquierda (Ctrl+Shift+Izquierda EXTENDEDKEY + Backspace)."""
+    try:
+        scan_ctrl = user32.MapVirtualKeyW(VK_CONTROL, 0)
+        scan_shift = user32.MapVirtualKeyW(VK_SHIFT, 0)
+        scan_left = user32.MapVirtualKeyW(VK_LEFT, 0)
+        scan_back = user32.MapVirtualKeyW(VK_BACK, 0)
+        user32.keybd_event(VK_CONTROL, scan_ctrl, 0, 0)
+        user32.keybd_event(VK_SHIFT, scan_shift, 0, 0)
+        time.sleep(0.015)
+        user32.keybd_event(VK_LEFT, scan_left, KEYEVENTF_EXTENDEDKEY, 0)
+        time.sleep(0.02)
+        user32.keybd_event(VK_LEFT, scan_left, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0)
+        time.sleep(0.015)
+        user32.keybd_event(VK_SHIFT, scan_shift, KEYEVENTF_KEYUP, 0)
+        user32.keybd_event(VK_CONTROL, scan_ctrl, KEYEVENTF_KEYUP, 0)
+        time.sleep(0.025)
+        user32.keybd_event(VK_BACK, scan_back, 0, 0)
+        time.sleep(0.02)
+        user32.keybd_event(VK_BACK, scan_back, KEYEVENTF_KEYUP, 0)
+    except Exception as e:
+        registrar("ERROR", f"No se pudo borrar la ultima palabra: {e}")
+
+
+def borrar_caracteres(n_chars):
+    """Envia n_chars pulsaciones de Retroceso (Backspace) via SendInput para borrar la ultima frase."""
+    n = int(n_chars)
+    if n <= 0:
+        return
+    try:
+        eventos = []
+        for _ in range(n):
+            ev_down = INPUT(type=INPUT_KEYBOARD)
+            ev_down.union.ki = KEYBDINPUT(wVk=VK_BACK, wScan=0, dwFlags=0, time=0, dwExtraInfo=0)
+            ev_up = INPUT(type=INPUT_KEYBOARD)
+            ev_up.union.ki = KEYBDINPUT(wVk=VK_BACK, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)
+            eventos.extend((ev_down, ev_up))
+        arr = (INPUT * len(eventos))(*eventos)
+        user32.SendInput(len(eventos), arr, ctypes.sizeof(INPUT))
+    except Exception as e:
+        registrar("ERROR", f"No se pudieron borrar {n} caracteres: {e}")
 
 
 def escribir_texto_unicode(texto):
@@ -1596,6 +1869,76 @@ def _coincide_comando(texto_norm, frases):
     return None
 
 
+MAPA_DELETREO_ES = {
+    "a": "a", "ah": "a",
+    "b": "b", "be": "b", "ve": "b",
+    "c": "c", "ce": "c", "se": "c",
+    "d": "d", "de": "d",
+    "e": "e", "eh": "e",
+    "f": "f", "efe": "f",
+    "g": "g", "ge": "g", "je": "g", "he": "g",
+    "h": "h", "hache": "h", "ache": "h", "hacha": "h",
+    "i": "i", "y": "i",
+    "j": "j", "jota": "j",
+    "k": "k", "ka": "k", "ca": "k",
+    "l": "l", "ele": "l", "el": "l",
+    "m": "m", "eme": "m", "me": "m",
+    "n": "n", "ene": "n", "en": "n",
+    "ñ": "ñ", "ene con tilde": "ñ", "eñe": "ñ",
+    "o": "o", "oh": "o",
+    "p": "p", "pe": "p",
+    "q": "q", "cu": "q", "ku": "q",
+    "r": "r", "erre": "r", "ere": "r",
+    "s": "s", "ese": "s", "es": "s",
+    "t": "t", "te": "t",
+    "u": "u", "uh": "u",
+    "v": "v", "uve": "v",
+    "w": "w", "dobleuve": "w",
+    "x": "x", "equis": "x", "ekis": "x",
+    "ye": "y", "igriega": "y",
+    "z": "z", "zeta": "z", "ceta": "z",
+    "cero": "0", "uno": "1", "dos": "2", "tres": "3", "cuatro": "4",
+    "cinco": "5", "seis": "6", "siete": "7", "ocho": "8", "nueve": "9",
+    "punto": ".", "guion": "-", "barra": "/", "arroba": "@", "espacio": " ",
+}
+
+
+def _convertir_deletreo(texto):
+    """Convierte letras dictadas en espanol ('ge i te hache u be') en una palabra pegada ('github')."""
+    if not texto:
+        return ""
+    t = str(texto).lower().strip()
+    t = re.sub(r"[.,;:¡!¿?\"'()\[\]…]+", " ", t)
+    # Normalizar frases de 2 palabras antes de separar
+    reemplazos_2 = (
+        ("uve doble", " w "),
+        ("doble uve", " w "),
+        ("doble u", " w "),
+        ("i griega", " ye "),
+        ("y griega", " ye "),
+        ("guion bajo", " _ "),
+        ("guión bajo", " _ "),
+    )
+    for orig, rep in reemplazos_2:
+        t = t.replace(orig, rep)
+    salida = []
+    for tok in t.split():
+        if tok == "_":
+            salida.append("_")
+            continue
+        if tok == "eñe":
+            salida.append("ñ")
+            continue
+        norm = _normalizar_cmd(tok)
+        if norm in MAPA_DELETREO_ES:
+            salida.append(MAPA_DELETREO_ES[norm])
+        elif len(tok) == 1:
+            salida.append(tok)
+        else:
+            salida.append(tok)
+    return "".join(salida).strip()
+
+
 def _limpiar_palabras_directo(texto):
     """Convierte a minusculas limpias sin puntuacion artificial para escritura en directo."""
     if not texto:
@@ -1632,8 +1975,10 @@ class MotorEscuchar:
         self.al_cambiar_estado = al_cambiar_estado
         self.motor_hablar = motor_hablar
         self.habilitado = CFG.escuchar_habilitado
+        self.micro_activo = False
         self.grabando = False
         self.dictado_continuo = False
+        self.modo_deletreo = False
         self.procesando = False
         self.ignorar_silencio = CFG.ignorar_silencio
         self.filtros_auto = CFG.filtros_auto
@@ -1641,6 +1986,12 @@ class MotorEscuchar:
         self.auto_pegar_dictado = CFG.auto_pegar_dictado
         self.modo_rapido = CFG.modo_rapido
         self.escritura_directo = CFG.escritura_directo
+        self.ultimo_comando_log = "—"
+        self._historial_escritas = []
+        self._chars_frase_actual = 0
+        self._ultimo_borrado_ts = 0.0
+        self._ultimo_enter_ts = 0.0
+        self._ultimo_salto_ts = 0.0
 
         self._stream = None
         self._cola_audio = queue.Queue(maxsize=200)
@@ -1717,6 +2068,53 @@ class MotorEscuchar:
             self._ultimo_directo_ts = 0.0
             return emitidas
 
+    def _escribir_y_contar(self, texto):
+        """Escribe texto directo y acumula su longitud para poder borrar la frase entera con 'borrar'."""
+        if not texto:
+            return
+        escribir_texto_unicode(texto)
+        with self._lock_directo:
+            self._chars_frase_actual += len(texto.replace("\r", ""))
+
+    def _cerrar_frase_historial(self):
+        """Guarda la longitud de la frase recien terminada en el historial de borrado."""
+        with self._lock_directo:
+            if self._chars_frase_actual > 0:
+                self._historial_escritas.append(self._chars_frase_actual)
+                if len(self._historial_escritas) > 30:
+                    self._historial_escritas.pop(0)
+                self._chars_frase_actual = 0
+
+    def borrar_ultima_frase(self):
+        """Borra solo la ultima palabra con antirebote (evita doble borrado entre Vosk y FastConformer)."""
+        ahora = time.time()
+        with self._lock_directo:
+            if (ahora - self._ultimo_borrado_ts) < 0.85:
+                return 0
+            self._ultimo_borrado_ts = ahora
+        borrar_ultima_palabra_teclado()
+        return 1
+
+    def pulsar_enter_seguro(self):
+        """Pulsa Enter con antirebote (evita doble envio entre Vosk y FastConformer)."""
+        ahora = time.time()
+        with self._lock_directo:
+            if (ahora - self._ultimo_enter_ts) < 0.85:
+                return 0
+            self._ultimo_enter_ts = ahora
+        enviar_tecla(VK_RETURN)
+        return 1
+
+    def pulsar_salto_linea_seguro(self):
+        """Inserta un salto de linea (Shift+Enter) con antirebote sin enviar el mensaje."""
+        ahora = time.time()
+        with self._lock_directo:
+            if (ahora - self._ultimo_salto_ts) < 0.85:
+                return 0
+            self._ultimo_salto_ts = ahora
+        escribir_texto_unicode("\n")
+        return 1
+
     def alternar_comandos_voz(self):
         with self._lock:
             self.comandos_voz = not self.comandos_voz
@@ -1761,11 +2159,12 @@ class MotorEscuchar:
             self._sonidos.cargar()
         except Exception:
             pass
-        # Arrancar oido continuo de comandos una vez precargados los modelos
+        # Arrancar en Nivel 1 (ESCUCHAR): solo escucha 'escuchar' para subir a Nivel 2 (COMANDOS)
         with self._lock:
             if self.habilitado and self.comandos_voz:
                 self._asegurar_stream_y_hilo()
         self.al_cambiar_estado()
+        pitar_async([(523, 55), (659, 55), (784, 70), (1046, 110)])
 
     def _buscar_modelo_es_local(self):
         """Carga el modelo NVIDIA FastConformer CTC 100% solo espanol (int8, 0 VRAM)."""
@@ -2092,19 +2491,19 @@ class MotorEscuchar:
             return "grabando"
         if self.procesando:
             return "procesando"
-        if self.comandos_voz:
+        if self.micro_activo:
             return "guardia"
         return "listo"
 
     def tooltip_actual(self):
         est = self.estado_actual()
         if est == "grabando" and self.dictado_continuo:
-            return "ESCUCHAR — Dictado por voz activo (di 'cerrar micro' o clic para parar)"
+            return "ESCUCHAR [Nivel 3: ESCRIBIR] — Di 'fin' para volver a COMANDOS"
         mensajes = {
-            "listo": "ESCUCHAR — Listo (clic: empezar a escuchar)",
-            "guardia": "ESCUCHAR — Comandos de voz activos ('escuchar', 'copiar', 'pegar'...)",
-            "grabando": "ESCUCHAR — Grabando... (clic: parar y copiar)",
-            "procesando": "ESCUCHAR — Analizando voz y transcribiendo...",
+            "listo": "ESCUCHAR [Nivel 1: ESCUCHAR] — Di 'escuchar' o clic para entrar a COMANDOS",
+            "guardia": "ESCUCHAR [Nivel 2: COMANDOS] — Di 'escribir', 'copiar', 'pegar', 'enter' o 'salir'",
+            "grabando": "ESCUCHAR [Nivel 3: ESCRIBIR] — Di 'fin' o clic para parar",
+            "procesando": "ESCUCHAR — Procesando...",
             "desactivado": "ESCUCHAR — Desactivado (clic derecho para activar)",
         }
         return mensajes[est]
@@ -2113,7 +2512,7 @@ class MotorEscuchar:
         bloque = indata.copy().flatten()
         if self.grabando and not self.dictado_continuo:
             self._bloques_manual.append(bloque)
-        if self.comandos_voz or self.dictado_continuo:
+        if self.comandos_voz or self.micro_activo or self.dictado_continuo:
             try:
                 self._cola_audio.put_nowait(bloque)
             except queue.Full:
@@ -2190,7 +2589,7 @@ class MotorEscuchar:
             if self.grabando and not self.dictado_continuo:
                 continue
 
-            if not self.comandos_voz and not self.dictado_continuo:
+            if not self.comandos_voz and not self.micro_activo and not self.dictado_continuo:
                 continue
 
             ahora = time.time()
@@ -2241,16 +2640,36 @@ class MotorEscuchar:
             bloque_amp = np.tanh(filtrado * gan_ema).astype(np.float32)
             pcm_bytes = np.clip(bloque_amp * 32767.0, -32768, 32767).astype(np.int16).tobytes()
 
-            # Mientras el altavoz habla, pausar TANTO dictado continuo como guardia para evitar eco
+            # Mientras el altavoz habla: bloquear dictado (anti-eco) pero escuchar 'para' para detener la voz
             if self.motor_hablar and self.motor_hablar.hablando:
                 if tiempo_voz_trozo > 0.0 or self._bloques_continuo:
                     self._bloques_continuo = []
                     tiempo_voz_trozo = 0.0
                     tiempo_silencio = 0.0
                     self._consumir_directo()
-                rec_guardia.Reset()
                 rec_cierre.Reset()
-                silenciar_hasta = ahora + 0.45
+                if CFG.cmd_activos.get("parar_voz", True):
+                    txt_p = ""
+                    es_final_p = False
+                    if rec_guardia.AcceptWaveform(pcm_bytes):
+                        txt_p = json.loads(rec_guardia.Result()).get("text", "")
+                        es_final_p = True
+                    else:
+                        txt_p = json.loads(rec_guardia.PartialResult()).get("partial", "")
+                    if es_final_p and txt_p.strip():
+                        registrar("OIDO-VOZ", f"'{txt_p.strip()}'")
+                    norm_p = _normalizar_cmd(txt_p)
+                    cmd_par = _coincide_comando(norm_p, CFG.cmd_parar_voz) if norm_p else None
+                    if cmd_par and (ahora - ultimo_cmd_ts) > 0.6:
+                        ultimo_cmd_ts = ahora
+                        silenciar_hasta = ahora + 0.35
+                        rec_guardia.Reset()
+                        self.ultimo_comando_log = f"parar voz ('{cmd_par}')"
+                        registrar("COMANDO", f"Parar reproduccion de voz ('{cmd_par}')")
+                        self.motor_hablar.parar_por_voz()
+                        pitar_async([(420, 60)])
+                else:
+                    rec_guardia.Reset()
                 continue
 
             # --- MODO DICTADO CONTINUO (abierto por voz "escuchar") ---
@@ -2277,8 +2696,138 @@ class MotorEscuchar:
                     es_final_c = True
                 else:
                     txt_cierre = json.loads(rec_cierre.PartialResult()).get("partial", "")
+                if es_final_c and txt_cierre.strip():
+                    registrar("OIDO-N3", f"'{txt_cierre.strip()}'")
 
                 norm_c = _normalizar_cmd(txt_cierre)
+                # Comando en vivo dentro de ESCRIBIR: 'borrar eso' / 'borrar esto' borra la ultima palabra sin salir
+                cmd_bor_vivo = None
+                if CFG.cmd_activos.get("borrar", True) and norm_c:
+                    if es_final_c:
+                        cmd_bor_vivo = _coincide_comando(norm_c, CFG.cmd_borrar_en_escritura)
+                    else:
+                        for fr in CFG.cmd_borrar_en_escritura:
+                            if norm_c == fr or norm_c.endswith(" " + fr):
+                                cmd_bor_vivo = fr
+                                break
+
+                if cmd_bor_vivo and (ahora - ultimo_cmd_ts) > 0.7:
+                    ultimo_cmd_ts = ahora
+                    silenciar_hasta = ahora + 0.25
+                    self.ultimo_comando_log = f"borrar palabra ('{cmd_bor_vivo}')"
+                    registrar("COMANDO", f"Borrar ultima palabra en vivo ('{cmd_bor_vivo}')")
+                    self._consumir_directo()
+                    self._bloques_continuo = []
+                    tiempo_voz_trozo = 0.0
+                    tiempo_silencio = 0.0
+                    rec_cierre.Reset()
+                    if self.borrar_ultima_frase():
+                        self.ultimo_comando_log = f"borrar palabra ('{cmd_bor_vivo}')"
+                        registrar("COMANDO", f"Borrar ultima palabra en vivo ('{cmd_bor_vivo}')")
+                        pitar_async([(460, 45)])
+                    continue
+
+                # Comando en vivo dentro de ESCRIBIR: 'enviar' envia (Enter) sin salir de ESCRIBIR
+                cmd_env_vivo = None
+                if CFG.cmd_activos.get("enter", True) and norm_c:
+                    if es_final_c:
+                        cmd_env_vivo = _coincide_comando(norm_c, CFG.cmd_enviar_en_escritura)
+                    else:
+                        for fr in CFG.cmd_enviar_en_escritura:
+                            if norm_c == fr or norm_c.endswith(" " + fr):
+                                cmd_env_vivo = fr
+                                break
+
+                if cmd_env_vivo and (ahora - ultimo_cmd_ts) > 0.7:
+                    ultimo_cmd_ts = ahora
+                    silenciar_hasta = ahora + 0.25
+                    era_directo = self._directo_activo()
+                    emitidas_prev = self._consumir_directo()
+                    bloques_prev = self._bloques_continuo
+                    n_quitar = min(len(bloques_prev), 5 if len(cmd_env_vivo.split()) == 1 else 9)
+                    bloques_utiles = bloques_prev[:-n_quitar] if tiempo_voz_trozo >= 0.8 else []
+                    self._bloques_continuo = []
+                    tiempo_voz_trozo = 0.0
+                    tiempo_silencio = 0.0
+                    rec_cierre.Reset()
+                    self.ultimo_comando_log = f"enviar en vivo ('{cmd_env_vivo}')"
+                    if bloques_utiles and era_directo:
+                        self._lanzar_directo_final(
+                            bloques_utiles,
+                            emitidas_prev=emitidas_prev,
+                            poner_punto=False,
+                            limpiar_cierre=True,
+                            pulsar_enter=True,
+                        )
+                    else:
+                        if self.pulsar_enter_seguro():
+                            registrar("COMANDO", f"Enviar (Enter) en vivo ('{cmd_env_vivo}')")
+                            pitar_async([(880, 50)])
+                    continue
+
+                # Comando en vivo dentro de ESCRIBIR: 'saltar linea' inserta salto de linea (Shift+Enter)
+                cmd_salto_vivo = None
+                if norm_c:
+                    if es_final_c:
+                        cmd_salto_vivo = _coincide_comando(norm_c, CFG.cmd_salto_en_escritura)
+                    else:
+                        for fr in CFG.cmd_salto_en_escritura:
+                            if norm_c == fr or norm_c.endswith(" " + fr):
+                                cmd_salto_vivo = fr
+                                break
+
+                if cmd_salto_vivo and (ahora - ultimo_cmd_ts) > 0.7:
+                    ultimo_cmd_ts = ahora
+                    silenciar_hasta = ahora + 0.25
+                    era_directo = self._directo_activo()
+                    emitidas_prev = self._consumir_directo()
+                    bloques_prev = self._bloques_continuo
+                    n_quitar = min(len(bloques_prev), 6 if len(cmd_salto_vivo.split()) <= 2 else 9)
+                    bloques_utiles = bloques_prev[:-n_quitar] if tiempo_voz_trozo >= 0.8 else []
+                    self._bloques_continuo = []
+                    tiempo_voz_trozo = 0.0
+                    tiempo_silencio = 0.0
+                    rec_cierre.Reset()
+                    self.ultimo_comando_log = f"saltar linea ('{cmd_salto_vivo}')"
+                    if bloques_utiles and era_directo:
+                        self._lanzar_directo_final(
+                            bloques_utiles,
+                            emitidas_prev=emitidas_prev,
+                            poner_punto=False,
+                            limpiar_cierre=True,
+                            pulsar_salto=True,
+                        )
+                    else:
+                        if self.pulsar_salto_linea_seguro():
+                            registrar("COMANDO", f"Salto de linea en vivo ('{cmd_salto_vivo}')")
+                            pitar_async([(740, 45)])
+                    continue
+
+                # Comando en vivo dentro de ESCRIBIR: 'deletrear' activa deletreo para la siguiente palabra
+                cmd_del_vivo = None
+                if norm_c and not self.modo_deletreo:
+                    if es_final_c:
+                        cmd_del_vivo = _coincide_comando(norm_c, CFG.cmd_deletrear_en_escritura)
+                    else:
+                        for fr in CFG.cmd_deletrear_en_escritura:
+                            if norm_c == fr or norm_c.endswith(" " + fr):
+                                cmd_del_vivo = fr
+                                break
+
+                if cmd_del_vivo and (ahora - ultimo_cmd_ts) > 0.7:
+                    ultimo_cmd_ts = ahora
+                    silenciar_hasta = ahora + 0.25
+                    self._consumir_directo()
+                    self._bloques_continuo = []
+                    tiempo_voz_trozo = 0.0
+                    tiempo_silencio = 0.0
+                    rec_cierre.Reset()
+                    self.modo_deletreo = True
+                    self.ultimo_comando_log = f"deletrear ('{cmd_del_vivo}')"
+                    registrar("COMANDO", f"Modo deletreo activado ('{cmd_del_vivo}')")
+                    pitar_async([(920, 40), (1180, 45)])
+                    continue
+
                 cmd_fin = None
                 if es_final_c:
                     cmd_fin = _coincide_comando(norm_c, CFG.cmd_cerrar_micro)
@@ -2288,16 +2837,17 @@ class MotorEscuchar:
                             cmd_fin = fr
                             break
 
-                if cmd_fin and (ahora - ultimo_cmd_ts) > 1.2:
+                if cmd_fin and (ahora - ultimo_cmd_ts) > 0.8:
                     ultimo_cmd_ts = ahora
-                    silenciar_hasta = ahora + 0.45
-                    registrar("COMANDO", f"Cerrar microfono detectado ('{cmd_fin}')")
+                    silenciar_hasta = ahora + 0.35
+                    self.ultimo_comando_log = f"fin ('{cmd_fin}')"
+                    registrar("COMANDO", f"Fin de escritura detectado ('{cmd_fin}')")
                     era_directo = self._directo_activo()
                     emitidas_prev = self._consumir_directo()
                     bloques_prev = self._bloques_continuo
-                    # Quitar aprox los ultimos 1.1 s (donde se dijo el comando de cierre)
-                    n_quitar = min(len(bloques_prev), 11)
-                    bloques_utiles = bloques_prev[:-n_quitar] if tiempo_voz_trozo >= 1.3 else []
+                    # 'fin' dura ~0.35s (4 bloques); frases largas de cierre ~1.0s (10 bloques)
+                    n_quitar = min(len(bloques_prev), 4 if len(cmd_fin.split()) == 1 else 10)
+                    bloques_utiles = bloques_prev[:-n_quitar] if tiempo_voz_trozo >= 0.7 else []
                     self._bloques_continuo = []
                     tiempo_voz_trozo = 0.0
                     tiempo_silencio = 0.0
@@ -2306,14 +2856,14 @@ class MotorEscuchar:
                         self.grabando = False
                     rec_cierre.Reset()
                     rec_guardia.Reset()
-                    pitar_async([(620, 70), (420, 110)])
+                    pitar_async([(620, 60), (420, 95)])
                     self.al_cambiar_estado()
                     if bloques_utiles:
                         if era_directo:
                             self._lanzar_directo_final(
                                 bloques_utiles,
                                 emitidas_prev=emitidas_prev,
-                                poner_punto=True,
+                                poner_punto=False,
                                 limpiar_cierre=True,
                             )
                         else:
@@ -2326,7 +2876,8 @@ class MotorEscuchar:
                     continue
 
                 # Escritura en directo: confirmar y teclear cada palabra en cuanto termina
-                if self._directo_activo():
+                # (en modo_deletreo esperamos al silencio para juntar todas las letras en una sola palabra)
+                if self._directo_activo() and not self.modo_deletreo:
                     dur_buf = len(self._bloques_continuo) * dur_b
                     # Ventana deslizante corta para mantener inferencia siempre en ~100-300 ms
                     if (dur_buf >= 6.5 and tiempo_silencio >= 0.15) or dur_buf >= 8.5:
@@ -2375,12 +2926,16 @@ class MotorEscuchar:
                     tiempo_silencio = 0.0
                     rec_cierre.Reset()
                     if bloques_trozo:
+                        es_deletreo = self.modo_deletreo
+                        if es_deletreo:
+                            self.modo_deletreo = False
                         if era_directo:
                             self._lanzar_directo_final(
                                 bloques_trozo,
                                 emitidas_prev=emitidas_prev,
                                 poner_punto=True,
                                 limpiar_cierre=True,
+                                modo_deletreo=es_deletreo,
                             )
                         else:
                             self._lanzar_procesado(
@@ -2391,12 +2946,40 @@ class MotorEscuchar:
                             )
                 continue
 
-            # --- MODO GUARDIA (solo comandos de texto/portapapeles: escuchar, copiar, pegar) ---
-            # Mientras el altavoz habla, pausar deteccion de comandos para evitar auto-disparo por eco
-            if self.motor_hablar and self.motor_hablar.hablando:
-                rec_guardia.Reset()
+            # --- NIVEL 1: ESCUCHAR (solo escucha 'escuchar' para pasar a Nivel 2: COMANDOS) ---
+            if not self.micro_activo:
+                txt_n1 = ""
+                es_final_n1 = False
+                if rec_guardia.AcceptWaveform(pcm_bytes):
+                    txt_n1 = json.loads(rec_guardia.Result()).get("text", "")
+                    es_final_n1 = True
+                else:
+                    txt_n1 = json.loads(rec_guardia.PartialResult()).get("partial", "")
+                if es_final_n1 and txt_n1.strip():
+                    registrar("OIDO-N1", f"'{txt_n1.strip()}'")
+
+                norm_n1 = _normalizar_cmd(txt_n1)
+                if not norm_n1 or (ahora - ultimo_cmd_ts) < 0.9:
+                    continue
+
+                n_pals_n1 = len(norm_n1.split())
+                cmd_n1 = _coincide_comando(norm_n1, CFG.cmd_activar_comandos) if (es_final_n1 or norm_n1 in CFG.cmd_activar_comandos) else None
+                if cmd_n1 and n_pals_n1 <= 3:
+                    ultimo_cmd_ts = ahora
+                    silenciar_hasta = ahora + 0.25
+                    rec_guardia.Reset()
+                    rec_cierre.Reset()
+                    self.ultimo_comando_log = f"Nivel 2: COMANDOS ('{cmd_n1}')"
+                    registrar("COMANDO", f"Nivel 1 -> Nivel 2 COMANDOS ('{cmd_n1}')")
+                    with self._lock:
+                        self.micro_activo = True
+                        self.dictado_continuo = False
+                        self.grabando = False
+                    pitar_async([(660, 50), (880, 60)])
+                    self.al_cambiar_estado()
                 continue
 
+            # --- NIVEL 2: COMANDOS (ejecuta acciones: escribir, copiar, pegar, enter, salir...) ---
             txt_cmd = ""
             es_final_g = False
             if rec_guardia.AcceptWaveform(pcm_bytes):
@@ -2404,6 +2987,8 @@ class MotorEscuchar:
                 es_final_g = True
             else:
                 txt_cmd = json.loads(rec_guardia.PartialResult()).get("partial", "")
+            if es_final_g and txt_cmd.strip():
+                registrar("OIDO-N2", f"'{txt_cmd.strip()}'")
 
             norm_cmd = _normalizar_cmd(txt_cmd)
             if not norm_cmd or (ahora - ultimo_cmd_ts) < 1.2:
@@ -2411,82 +2996,222 @@ class MotorEscuchar:
 
             # Exigir frase limpia (evitar disparos por palabras sueltas en medio de otra frase)
             n_pals = len(norm_cmd.split())
-            cmd_abr = _coincide_comando(norm_cmd, CFG.cmd_abrir_micro) if (es_final_g or norm_cmd in CFG.cmd_abrir_micro) else None
-            if cmd_abr and n_pals <= 4:
+            # Comando ESCRIBIR: detecta 'escribir' tanto solo como seguido de texto natural
+            cmd_abr = None
+            if CFG.cmd_activos.get("escribir", True):
+                if es_final_g or norm_cmd in CFG.cmd_abrir_micro:
+                    cmd_abr = _coincide_comando(norm_cmd, CFG.cmd_abrir_micro)
+                else:
+                    for fr in CFG.cmd_abrir_micro:
+                        if norm_cmd == fr or norm_cmd.startswith(fr + " ") or norm_cmd.endswith(" " + fr):
+                            cmd_abr = fr
+                            break
+            if cmd_abr and n_pals <= 5:
                 ultimo_cmd_ts = ahora
-                silenciar_hasta = ahora + 0.45
+                # Silencio minimo si dijo solo 'escribir'; 0 si ya viene hablando de seguido
+                hablando_seguido = norm_cmd.startswith(cmd_abr + " ")
+                silenciar_hasta = 0.0 if hablando_seguido else (ahora + 0.14)
                 rec_guardia.Reset()
                 rec_cierre.Reset()
                 self._consumir_directo()
-                registrar("COMANDO", f"Abrir microfono / dictado continuo ('{cmd_abr}')")
+                self.ultimo_comando_log = f"escribir ('{cmd_abr}')"
+                registrar("COMANDO", f"Iniciar escritura ('{cmd_abr}')")
                 with self._lock:
                     self._bloques_continuo = []
                     self.dictado_continuo = True
                     self.grabando = True
-                pitar_async([(740, 65), (980, 75)])
+                if not hablando_seguido:
+                    pitar_async([(780, 45), (980, 55)])
                 self.al_cambiar_estado()
                 continue
 
-            cmd_cop = _coincide_comando(norm_cmd, CFG.cmd_copiar) if (es_final_g or norm_cmd in CFG.cmd_copiar) else None
+            cmd_cop = None
+            if CFG.cmd_activos.get("copiar", True):
+                cmd_cop = _coincide_comando(norm_cmd, CFG.cmd_copiar) if (es_final_g or norm_cmd in CFG.cmd_copiar) else None
             if cmd_cop and n_pals <= 3:
                 ultimo_cmd_ts = ahora
-                silenciar_hasta = ahora + 0.45
+                silenciar_hasta = ahora + 0.40
                 rec_guardia.Reset()
+                self.ultimo_comando_log = f"copiar ('{cmd_cop}')"
                 registrar("COMANDO", f"Copiar al portapapeles ('{cmd_cop}')")
                 enviar_atajo_ctrl(VK_C)
-                pitar_async([(1046, 65)])
+                pitar_async([(1046, 55)])
                 continue
 
-            cmd_peg = _coincide_comando(norm_cmd, CFG.cmd_pegar) if (es_final_g or norm_cmd in CFG.cmd_pegar) else None
+            cmd_peg = None
+            if CFG.cmd_activos.get("pegar", True):
+                cmd_peg = _coincide_comando(norm_cmd, CFG.cmd_pegar) if (es_final_g or norm_cmd in CFG.cmd_pegar) else None
             if cmd_peg and n_pals <= 3:
                 ultimo_cmd_ts = ahora
-                silenciar_hasta = ahora + 0.45
+                silenciar_hasta = ahora + 0.40
                 rec_guardia.Reset()
+                self.ultimo_comando_log = f"pegar ('{cmd_peg}')"
                 registrar("COMANDO", f"Pegar desde portapapeles ('{cmd_peg}')")
                 enviar_atajo_ctrl(VK_V)
-                pitar_async([(660, 65)])
+                pitar_async([(660, 55)])
                 continue
 
-            cmd_ent = _coincide_comando(norm_cmd, CFG.cmd_enter) if (es_final_g or norm_cmd in CFG.cmd_enter) else None
+            cmd_ent = None
+            if CFG.cmd_activos.get("enter", True):
+                cmd_ent = _coincide_comando(norm_cmd, CFG.cmd_enter) if (es_final_g or norm_cmd in CFG.cmd_enter) else None
             if cmd_ent and n_pals <= 3:
                 ultimo_cmd_ts = ahora
-                silenciar_hasta = ahora + 0.45
+                silenciar_hasta = ahora + 0.40
                 rec_guardia.Reset()
+                self.ultimo_comando_log = f"enter ('{cmd_ent}')"
                 registrar("COMANDO", f"Pulsar Enter ('{cmd_ent}')")
                 enviar_tecla(VK_RETURN)
-                pitar_async([(880, 55)])
+                pitar_async([(880, 50)])
                 continue
 
-    def toggle_clic(self):
+            cmd_bor = None
+            if CFG.cmd_activos.get("borrar", True):
+                cmd_bor = _coincide_comando(norm_cmd, CFG.cmd_borrar) if (es_final_g or norm_cmd in CFG.cmd_borrar) else None
+            if cmd_bor and n_pals <= 3:
+                ultimo_cmd_ts = ahora
+                silenciar_hasta = ahora + 0.40
+                rec_guardia.Reset()
+                self.borrar_ultima_frase()
+                self.ultimo_comando_log = f"borrar palabra ('{cmd_bor}')"
+                registrar("COMANDO", f"Borrar ultima palabra ('{cmd_bor}')")
+                pitar_async([(480, 65)])
+                continue
+
+            cmd_rep = None
+            if CFG.cmd_activos.get("reproducir", True):
+                cmd_rep = _coincide_comando(norm_cmd, CFG.cmd_reproducir) if (es_final_g or norm_cmd in CFG.cmd_reproducir) else None
+            if cmd_rep and n_pals <= 3:
+                ultimo_cmd_ts = ahora
+                silenciar_hasta = ahora + 0.40
+                rec_guardia.Reset()
+                self.ultimo_comando_log = f"reproducir ('{cmd_rep}')"
+                registrar("COMANDO", f"Reproducir portapapeles por voz ('{cmd_rep}')")
+                if self.motor_hablar:
+                    self.motor_hablar.habilitado = True
+                    self.motor_hablar.toggle_clic()
+                continue
+
+            cmd_ven = None
+            if CFG.cmd_activos.get("cambiar_ventana", True):
+                cmd_ven = _coincide_comando(norm_cmd, CFG.cmd_cambiar_ventana) if (es_final_g or norm_cmd in CFG.cmd_cambiar_ventana) else None
+            if cmd_ven and n_pals <= 4:
+                ultimo_cmd_ts = ahora
+                silenciar_hasta = ahora + 0.40
+                rec_guardia.Reset()
+                self.ultimo_comando_log = f"cambiar ventana ('{cmd_ven}')"
+                registrar("COMANDO", f"Cambiar ventana Alt+Tab ('{cmd_ven}')")
+                enviar_alt_tab()
+                pitar_async([(700, 45), (900, 45)])
+                continue
+
+            cmd_sal = _coincide_comando(norm_cmd, CFG.cmd_salir_comandos) if (es_final_g or norm_cmd in CFG.cmd_salir_comandos) else None
+            if cmd_sal and n_pals <= 4:
+                ultimo_cmd_ts = ahora
+                silenciar_hasta = ahora + 0.35
+                rec_guardia.Reset()
+                rec_cierre.Reset()
+                self.ultimo_comando_log = f"Nivel 1: ESCUCHAR ('{cmd_sal}')"
+                registrar("COMANDO", f"Nivel 2 -> Nivel 1 ESCUCHAR ('{cmd_sal}')")
+                with self._lock:
+                    self.micro_activo = False
+                    self.dictado_continuo = False
+                    self.grabando = False
+                    self._bloques_continuo = []
+                pitar_async([(520, 65), (360, 90)])
+                self.al_cambiar_estado()
+                continue
+
+            # Comandos personalizados del Panel de Comandos
+            for extra in CFG.comandos_extra:
+                if not extra.get("activo", True):
+                    continue
+                fr_extra = _coincide_comando(norm_cmd, extra["frases"]) if (es_final_g or norm_cmd in extra["frases"]) else None
+                if fr_extra and n_pals <= 5:
+                    ultimo_cmd_ts = ahora
+                    silenciar_hasta = ahora + 0.40
+                    rec_guardia.Reset()
+                    self.ultimo_comando_log = f"{extra['nombre']} ('{fr_extra}')"
+                    registrar("COMANDO", f"Comando extra '{extra['nombre']}' ({extra['tipo']}={extra['valor']})")
+                    if extra["tipo"] == "texto":
+                        escribir_texto_unicode(extra["valor"])
+                    elif extra["tipo"] == "atajo":
+                        ejecutar_atajo_texto(extra["valor"])
+                    pitar_async([(920, 55)])
+                    break
+
+    def toggle_escritura_panel(self):
+        """Permite iniciar o terminar el modo escribir desde el Panel de Comandos."""
         with self._lock:
             if not self.habilitado:
                 return
-            if not self.grabando:
+            if self.dictado_continuo:
+                era_directo = self._directo_activo()
+                emitidas_prev = self._consumir_directo()
+                bloques = self._bloques_continuo
+                self._bloques_continuo = []
+                self.dictado_continuo = False
+                self.grabando = False
+                self.ultimo_comando_log = "fin (panel)"
+                pitar_async([(620, 60), (420, 95)])
+                self.al_cambiar_estado()
+                if bloques and era_directo:
+                    self._lanzar_directo_final(bloques, emitidas_prev=emitidas_prev, poner_punto=False, limpiar_cierre=True)
+            else:
+                self._consumir_directo()
+                self._bloques_continuo = []
+                self.micro_activo = True
+                self.dictado_continuo = True
+                self.grabando = True
+                self.ultimo_comando_log = "escribir (panel)"
+                self._asegurar_stream_y_hilo()
+                pitar_async([(780, 45), (980, 55)])
+                self.al_cambiar_estado()
+
+    def toggle_clic(self):
+        """Clic izquierdo en el micro: activa o apaga el modo COMANDOS (no escribe hasta decir 'escribir')."""
+        with self._lock:
+            if not self.habilitado:
+                return
+            if not self.micro_activo and not self.grabando:
                 if self.procesando:
                     return
-                self._iniciar_grabacion_manual()
-            else:
-                if self.dictado_continuo:
-                    era_directo = self._directo_activo()
-                    emitidas_prev = self._consumir_directo()
-                    bloques = self._bloques_continuo
-                    self._bloques_continuo = []
-                    self.dictado_continuo = False
-                    self.grabando = False
-                    pitar_async([(620, 70), (420, 110)])
-                    self.al_cambiar_estado()
-                    if bloques:
-                        if era_directo:
-                            self._lanzar_directo_final(
-                                bloques,
-                                emitidas_prev=emitidas_prev,
-                                poner_punto=True,
-                                limpiar_cierre=True,
-                            )
-                        else:
-                            self._lanzar_procesado(bloques, auto_pegar=self.auto_pegar_dictado, recortar_clic=True, limpiar_cierre=True)
+                self._consumir_directo()
+                self._bloques_continuo = []
+                self.micro_activo = True
+                self.dictado_continuo = False
+                self.grabando = False
+                if not self._asegurar_stream_y_hilo():
+                    self.micro_activo = False
                 else:
-                    self._parar_grabacion_manual(descartar=False)
+                    self.ultimo_comando_log = "micro activado (modo comandos)"
+                    registrar("ESCUCHAR", "Microfono activado en modo COMANDOS")
+                    pitar_async([(660, 55), (880, 65)])
+                self.al_cambiar_estado()
+            else:
+                era_dictado = self.dictado_continuo
+                era_directo = self._directo_activo()
+                emitidas_prev = self._consumir_directo()
+                bloques = self._bloques_continuo
+                self._bloques_continuo = []
+                self.micro_activo = False
+                self.dictado_continuo = False
+                self.grabando = False
+                if not self.comandos_voz:
+                    self._cerrar_stream()
+                self.ultimo_comando_log = "Nivel 1: ESCUCHAR (clic)"
+                registrar("ESCUCHAR", "Nivel 1 ESCUCHAR (clic)")
+                pitar_async([(520, 70), (360, 100)])
+                self.al_cambiar_estado()
+                if era_dictado and bloques:
+                    if era_directo:
+                        self._lanzar_directo_final(
+                            bloques,
+                            emitidas_prev=emitidas_prev,
+                            poner_punto=False,
+                            limpiar_cierre=True,
+                        )
+                    else:
+                        self._lanzar_procesado(bloques, auto_pegar=self.auto_pegar_dictado, recortar_clic=True, limpiar_cierre=True)
 
     def _iniciar_grabacion_manual(self):
         self._bloques_manual = []
@@ -2546,6 +3271,53 @@ class MotorEscuchar:
                 if not texto:
                     return
 
+                # Respaldo de 'borrar eso' / 'borrar esto' en directo (borra palabra sin teclear el comando)
+                if CFG.cmd_activos.get("borrar", True):
+                    cmd_bor_d = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_borrar_en_escritura)
+                    if cmd_bor_d and self.dictado_continuo:
+                        self._consumir_directo()
+                        with self._lock:
+                            self._bloques_continuo = []
+                        if self.borrar_ultima_frase():
+                            registrar("COMANDO", f"Borrar ultima palabra en directo ('{cmd_bor_d}')")
+                            pitar_async([(460, 45)])
+                        return
+
+                # Respaldo de 'enviar' en directo (suelta lo previo sin teclear 'enviar' y pulsa Enter)
+                if CFG.cmd_activos.get("enter", True):
+                    cmd_env_d = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_enviar_en_escritura)
+                    if cmd_env_d and self.dictado_continuo:
+                        texto_limpio, _ = _quitar_comando_final(texto, [], CFG.cmd_enviar_en_escritura)
+                        pals_limpias = _limpiar_palabras_directo(texto_limpio)
+                        emitidas_prev = self._consumir_directo()
+                        with self._lock:
+                            self._bloques_continuo = []
+                        if len(pals_limpias) > emitidas_prev and self.habilitado:
+                            resto = " ".join(pals_limpias[emitidas_prev:]).strip()
+                            if resto:
+                                self._escribir_y_contar(resto + " ")
+                        if self.pulsar_enter_seguro():
+                            registrar("COMANDO", f"Enviar (Enter) en directo ('{cmd_env_d}')")
+                            pitar_async([(880, 50)])
+                        return
+
+                # Respaldo de 'saltar linea' en directo (suelta lo previo y mete Shift+Enter)
+                cmd_salto_d = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_salto_en_escritura)
+                if cmd_salto_d and self.dictado_continuo:
+                    texto_limpio, _ = _quitar_comando_final(texto, [], CFG.cmd_salto_en_escritura)
+                    pals_limpias = _limpiar_palabras_directo(texto_limpio)
+                    emitidas_prev = self._consumir_directo()
+                    with self._lock:
+                        self._bloques_continuo = []
+                    if len(pals_limpias) > emitidas_prev and self.habilitado:
+                        resto = " ".join(pals_limpias[emitidas_prev:]).strip()
+                        if resto:
+                            self._escribir_y_contar(resto + " ")
+                    if self.pulsar_salto_linea_seguro():
+                        registrar("COMANDO", f"Salto de linea en directo ('{cmd_salto_d}')")
+                        pitar_async([(740, 45)])
+                    return
+
                 # Respaldo de cierre por voz detectado en directo
                 cmd_cierre = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_cerrar_micro)
                 if cmd_cierre and self.dictado_continuo:
@@ -2562,7 +3334,8 @@ class MotorEscuchar:
                     if len(pals_limpias) > emitidas_prev and self.habilitado:
                         resto = " ".join(pals_limpias[emitidas_prev:]).strip()
                         if resto:
-                            escribir_texto_unicode(resto + " ")
+                            self._escribir_y_contar(resto + " ")
+                    self._cerrar_frase_historial()
                     return
 
                 pals = _limpiar_palabras_directo(texto)
@@ -2588,7 +3361,7 @@ class MotorEscuchar:
 
                 if nuevas and self.habilitado:
                     lote = " ".join(nuevas)
-                    escribir_texto_unicode(lote + " ")
+                    self._escribir_y_contar(lote + " ")
                     registrar(
                         "DICTADO",
                         f"directo paso (+{len(nuevas)} pal, dur={dur_s:.1f}s, {t_ms}ms, gan={gan:.1f}x) -> '{lote}'",
@@ -2600,14 +3373,14 @@ class MotorEscuchar:
                 if gen == self._directo_gen:
                     self._directo_ocupado = False
 
-    def _lanzar_directo_final(self, bloques, emitidas_prev=0, poner_punto=True, limpiar_cierre=True):
+    def _lanzar_directo_final(self, bloques, emitidas_prev=0, poner_punto=True, limpiar_cierre=True, pulsar_enter=False, pulsar_salto=False, modo_deletreo=False):
         threading.Thread(
             target=self._hilo_directo_final,
-            args=(bloques, emitidas_prev, poner_punto, limpiar_cierre),
+            args=(bloques, emitidas_prev, poner_punto, limpiar_cierre, pulsar_enter, pulsar_salto, modo_deletreo),
             daemon=True,
         ).start()
 
-    def _hilo_directo_final(self, bloques, emitidas_prev=0, poner_punto=True, limpiar_cierre=True):
+    def _hilo_directo_final(self, bloques, emitidas_prev=0, poner_punto=True, limpiar_cierre=True, pulsar_enter=False, pulsar_salto=False, modo_deletreo=False):
         with self._lock_proceso:
             try:
                 audio_stt, dur_s, gan = self._preparar_audio_directo(bloques)
@@ -2618,6 +3391,25 @@ class MotorEscuchar:
                 t_ms = int((time.perf_counter() - t0) * 1000)
                 if not texto:
                     return
+
+                if CFG.cmd_activos.get("borrar", True):
+                    cmd_bor_f = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_borrar_en_escritura)
+                    if cmd_bor_f:
+                        if self.borrar_ultima_frase():
+                            registrar("COMANDO", f"Borrar ultima palabra al cerrar bloque ('{cmd_bor_f}')")
+                            pitar_async([(460, 45)])
+                        return
+
+                if CFG.cmd_activos.get("enter", True):
+                    cmd_env_f = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_enviar_en_escritura)
+                    if cmd_env_f:
+                        pulsar_enter = True
+                        texto, _ = _quitar_comando_final(texto, [], CFG.cmd_enviar_en_escritura)
+
+                cmd_salto_f = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_salto_en_escritura)
+                if cmd_salto_f:
+                    pulsar_salto = True
+                    texto, _ = _quitar_comando_final(texto, [], CFG.cmd_salto_en_escritura)
 
                 if limpiar_cierre:
                     cmd_cierre = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_cerrar_micro)
@@ -2634,11 +3426,31 @@ class MotorEscuchar:
                     if not texto.strip():
                         return
 
+                if modo_deletreo:
+                    texto_del, _ = _quitar_comando_final(texto, [], CFG.cmd_deletrear_en_escritura)
+                    palabra_del = _convertir_deletreo(texto_del)
+                    if palabra_del and self.habilitado:
+                        self._escribir_y_contar(palabra_del + " ")
+                        self._cerrar_frase_historial()
+                        pitar_async([(1046, 40)])
+                    registrar(
+                        "ESCUCHAR",
+                        f"stt={motor_d or 'directo'} modo=deletreo dur={dur_s:.2f}s {t_ms}ms | bruto='{texto.strip()}' -> '{palabra_del}'",
+                    )
+                    return
+
                 pals = _limpiar_palabras_directo(texto)
                 restantes = pals[emitidas_prev:] if emitidas_prev < len(pals) else []
                 lote = " ".join(restantes).strip()
                 if lote and self.habilitado:
-                    escribir_texto_unicode(lote + " ")
+                    self._escribir_y_contar(lote + " ")
+                self._cerrar_frase_historial()
+                if pulsar_enter and self.pulsar_enter_seguro():
+                    registrar("COMANDO", "Enviar (Enter) al cerrar bloque en directo")
+                    pitar_async([(880, 50)])
+                if pulsar_salto and self.pulsar_salto_linea_seguro():
+                    registrar("COMANDO", "Salto de linea al cerrar bloque en directo")
+                    pitar_async([(740, 45)])
 
                 registrar(
                     "ESCUCHAR",
@@ -2748,7 +3560,8 @@ class MotorEscuchar:
                     )
                     if self.habilitado:
                         if auto_pegar:
-                            escribir_texto_unicode(salida + " ")
+                            self._escribir_y_contar(salida + " ")
+                            self._cerrar_frase_historial()
                         else:
                             pyperclip.copy(salida)
                     return
@@ -2792,7 +3605,8 @@ class MotorEscuchar:
                 if salida and self.habilitado:
                     if auto_pegar:
                         # Escribir directo donde esta el cursor SIN tocar el portapapeles ni pulsar Enter
-                        escribir_texto_unicode(salida + " ")
+                        self._escribir_y_contar(salida + " ")
+                        self._cerrar_frase_historial()
                     else:
                         pyperclip.copy(salida)
             except Exception as e:
@@ -2805,20 +3619,19 @@ class MotorEscuchar:
         with self._lock:
             self.habilitado = not self.habilitado
             if not self.habilitado:
+                self.micro_activo = False
                 self.grabando = False
                 self.dictado_continuo = False
                 self._bloques_manual = []
                 self._bloques_continuo = []
                 self._consumir_directo()
                 self._cerrar_stream()
-            else:
-                if self.comandos_voz:
-                    self._asegurar_stream_y_hilo()
             self.al_cambiar_estado()
 
     def detener_todo(self):
         with self._lock:
             self.habilitado = False
+            self.micro_activo = False
             self.grabando = False
             self.dictado_continuo = False
             self._consumir_directo()
@@ -2988,7 +3801,30 @@ class MotorHablar:
 
         return segmentos
 
-    def toggle_clic(self):
+    def _obtener_texto_seleccion(self):
+        """Captura el texto seleccionado con el raton sin perder el portapapeles previo (fallback: portapapeles)."""
+        try:
+            previo = pyperclip.paste()
+        except Exception:
+            previo = ""
+        try:
+            pyperclip.copy("")
+            enviar_atajo_ctrl(VK_C)
+            time.sleep(0.12)
+            seleccion = pyperclip.paste()
+        except Exception:
+            seleccion = ""
+        finally:
+            try:
+                if previo:
+                    pyperclip.copy(previo)
+            except Exception:
+                pass
+        if seleccion and seleccion.strip():
+            return seleccion
+        return previo
+
+    def toggle_clic(self, leer_seleccion=True):
         with self._lock:
             if not self.habilitado:
                 return
@@ -2996,10 +3832,13 @@ class MotorHablar:
                 self._solicitar_parada()
                 return
 
-            try:
-                texto = pyperclip.paste()
-            except Exception:
-                texto = ""
+            if leer_seleccion:
+                texto = self._obtener_texto_seleccion()
+            else:
+                try:
+                    texto = pyperclip.paste()
+                except Exception:
+                    texto = ""
 
             segmentos = self.parsear_segmentos(texto)
             if not segmentos:
@@ -3147,6 +3986,334 @@ class MotorHablar:
 
 
 # =============================================================================
+# Panel de Comandos de Voz (ONDAS v3 — ventana tkinter en hilo propio)
+# =============================================================================
+
+class PanelComandos:
+    """Ventana interactiva para ver estado en vivo y gestionar comandos de voz."""
+
+    def __init__(self, motor_escuchar):
+        self.escuchar = motor_escuchar
+        self._lock = threading.Lock()
+        self._abierto = False
+        self._root = None
+
+    def abrir(self):
+        with self._lock:
+            if self._abierto and self._root is not None:
+                try:
+                    self._root.after(0, self._traer_al_frente)
+                except Exception:
+                    pass
+                return
+            self._abierto = True
+        threading.Thread(target=self._hilo_ui, daemon=True).start()
+
+    def _traer_al_frente(self):
+        if self._root is not None:
+            self._root.deiconify()
+            self._root.lift()
+            self._root.focus_force()
+
+    def cerrar(self):
+        with self._lock:
+            root = self._root
+            self._abierto = False
+            self._root = None
+        if root is not None:
+            try:
+                root.after(0, root.destroy)
+            except Exception:
+                pass
+
+    def _hilo_ui(self):
+        try:
+            import tkinter as tk
+            from tkinter import ttk, messagebox
+        except Exception as e:
+            registrar("ERROR", f"No se pudo abrir Panel de Comandos (tkinter): {e}")
+            with self._lock:
+                self._abierto = False
+            return
+
+        bg = "#0f172a"
+        card = "#1e293b"
+        fg = "#f8fafc"
+        muted = "#94a3b8"
+        acento = "#8b5cf6"
+        verde = "#22c55e"
+        rojo = "#ef4444"
+
+        root = tk.Tk()
+        root.title("ONDAS v3 — Panel de Comandos")
+        root.geometry("760x620")
+        root.minsize(680, 540)
+        root.configure(bg=bg)
+
+        with self._lock:
+            self._root = root
+
+        def _al_cerrar():
+            with self._lock:
+                self._abierto = False
+                self._root = None
+            root.destroy()
+
+        root.protocol("WM_DELETE_WINDOW", _al_cerrar)
+
+        # Cabecera de estado en vivo
+        cab = tk.Frame(root, bg=card, padx=14, pady=12)
+        cab.pack(fill="x", padx=12, pady=(12, 8))
+
+        tk.Label(
+            cab,
+            text="ONDAS v3 — Panel de Comandos de Voz",
+            bg=card,
+            fg=fg,
+            font=("Segoe UI", 13, "bold"),
+        ).pack(anchor="w")
+
+        fila_est = tk.Frame(cab, bg=card)
+        fila_est.pack(fill="x", pady=(6, 0))
+
+        lbl_estado = tk.Label(fila_est, text="Estado: ...", bg=card, fg=verde, font=("Segoe UI", 10, "bold"))
+        lbl_estado.pack(side="left")
+
+        btn_accion = tk.Button(
+            fila_est,
+            text="Empezar a escribir",
+            command=self.escuchar.toggle_escritura_panel,
+            bg=acento,
+            fg="white",
+            activebackground="#7c3aed",
+            activeforeground="white",
+            relief="flat",
+            padx=12,
+            pady=4,
+            font=("Segoe UI", 9, "bold"),
+            cursor="hand2",
+        )
+        btn_accion.pack(side="right")
+
+        lbl_ultimo = tk.Label(cab, text="Último comando: —", bg=card, fg=muted, font=("Segoe UI", 9))
+        lbl_ultimo.pack(anchor="w", pady=(4, 0))
+
+        # Bloque de comandos principales
+        marco_pr = tk.Frame(root, bg=card, padx=14, pady=10)
+        marco_pr.pack(fill="x", padx=12, pady=6)
+
+        tk.Label(
+            marco_pr,
+            text="Comandos principales (frases separadas por comas)",
+            bg=card,
+            fg=fg,
+            font=("Segoe UI", 10, "bold"),
+        ).pack(anchor="w", pady=(0, 8))
+
+        cmd_sec = CFG.parser["comandos"] if "comandos" in CFG.parser else {}
+        campos_pr = [
+            ("escribir", "Escribir texto", cmd_sec.get("abrir_micro", "escribir, escribe, dictar"), True, "Empieza a escribir en directo"),
+            ("fin", "Terminar (fin)", cmd_sec.get("cerrar_micro", "fin, terminar, cerrar micro"), False, "Termina la escritura actual"),
+            ("copiar", "Copiar", cmd_sec.get("copiar", "copiar, copia"), True, "Ctrl+C"),
+            ("pegar", "Pegar", cmd_sec.get("pegar", "pegar, pega"), True, "Ctrl+V"),
+            ("enter", "Enter", cmd_sec.get("enter", "enter, intro, enviar"), True, "Pulsa tecla Enter"),
+            ("borrar", "Borrar palabra", cmd_sec.get("borrar", "borrar, borra, borrar palabra, deshacer"), True, "Borra la ultima palabra"),
+            ("reproducir", "Reproducir voz", cmd_sec.get("reproducir", "reproducir, lee, leer, hablar"), True, "Lee la seleccion del raton"),
+            ("parar_voz", "Parar voz", cmd_sec.get("parar_voz", "para, parar, calla, stop, detener"), True, "Detiene la reproduccion"),
+            ("cambiar_ventana", "Cambiar ventana", cmd_sec.get("cambiar_ventana", "cambiar ventana, cambia ventana, otra ventana, siguiente ventana"), True, "Alt+Tab a otra ventana"),
+        ]
+
+        vars_chk = {}
+        vars_txt = {}
+        for clave, titulo, valor_ini, tiene_chk, desc in campos_pr:
+            fila = tk.Frame(marco_pr, bg=card)
+            fila.pack(fill="x", pady=3)
+
+            if tiene_chk:
+                v_chk = tk.BooleanVar(value=CFG.cmd_activos.get(clave, True))
+                vars_chk[clave] = v_chk
+                tk.Checkbutton(
+                    fila,
+                    variable=v_chk,
+                    bg=card,
+                    fg=fg,
+                    selectcolor=bg,
+                    activebackground=card,
+                ).pack(side="left")
+            else:
+                tk.Label(fila, text=" ✔ ", bg=card, fg=verde, font=("Segoe UI", 9, "bold")).pack(side="left")
+
+            tk.Label(fila, text=titulo, width=15, anchor="w", bg=card, fg=fg, font=("Segoe UI", 9, "bold")).pack(side="left")
+
+            v_txt = tk.StringVar(value=valor_ini)
+            vars_txt[clave] = v_txt
+            tk.Entry(
+                fila,
+                textvariable=v_txt,
+                bg=bg,
+                fg=fg,
+                insertbackground=fg,
+                relief="flat",
+                font=("Consolas", 9),
+            ).pack(side="left", fill="x", expand=True, padx=(4, 8), ipady=3)
+
+            tk.Label(fila, text=desc, width=25, anchor="w", bg=card, fg=muted, font=("Segoe UI", 8)).pack(side="right")
+
+        # Bloque de comandos personalizados
+        marco_ex = tk.Frame(root, bg=card, padx=14, pady=10)
+        marco_ex.pack(fill="both", expand=True, padx=12, pady=6)
+
+        tk.Label(
+            marco_ex,
+            text="Comandos personalizados (texto directo o atajos como ctrl+z, tab, borrar)",
+            bg=card,
+            fg=fg,
+            font=("Segoe UI", 10, "bold"),
+        ).pack(anchor="w", pady=(0, 6))
+
+        extras_mem = [dict(x) for x in CFG.comandos_extra]
+
+        lista_box = tk.Listbox(
+            marco_ex,
+            bg=bg,
+            fg=fg,
+            selectbackground=acento,
+            relief="flat",
+            height=5,
+            font=("Consolas", 9),
+        )
+        lista_box.pack(fill="both", expand=True, pady=(0, 8))
+
+        def _refrescar_lista():
+            lista_box.delete(0, tk.END)
+            for item in extras_mem:
+                est = "ON" if item.get("activo", True) else "OFF"
+                lista_box.insert(
+                    tk.END,
+                    f"[{est}] {item['nombre']} | frases: {item['frases_raw']} | {item['tipo']}: {item['valor']}",
+                )
+
+        _refrescar_lista()
+
+        form = tk.Frame(marco_ex, bg=card)
+        form.pack(fill="x")
+
+        v_nom = tk.StringVar()
+        v_fra = tk.StringVar()
+        v_tip = tk.StringVar(value="texto")
+        v_val = tk.StringVar()
+
+        for eti, var, ancho in (
+            ("Nombre", v_nom, 11),
+            ("Frases (comas)", v_fra, 18),
+            ("Valor", v_val, 18),
+        ):
+            col = tk.Frame(form, bg=card)
+            col.pack(side="left", padx=(0, 6), fill="x", expand=True)
+            tk.Label(col, text=eti, bg=card, fg=muted, font=("Segoe UI", 8)).pack(anchor="w")
+            tk.Entry(col, textvariable=var, width=ancho, bg=bg, fg=fg, insertbackground=fg, relief="flat").pack(fill="x", ipady=3)
+
+        col_t = tk.Frame(form, bg=card)
+        col_t.pack(side="left", padx=(0, 6))
+        tk.Label(col_t, text="Tipo", bg=card, fg=muted, font=("Segoe UI", 8)).pack(anchor="w")
+        ttk.Combobox(col_t, textvariable=v_tip, values=("texto", "atajo"), width=8, state="readonly").pack()
+
+        def _anadir_extra():
+            nom = v_nom.get().strip()
+            fra = v_fra.get().strip()
+            val = v_val.get().strip()
+            if not nom or not fra or not val:
+                messagebox.showwarning("Faltan datos", "Rellena Nombre, Frases y Valor.", parent=root)
+                return
+            extras_mem.append({
+                "nombre": nom,
+                "frases_raw": fra,
+                "tipo": v_tip.get().strip().lower(),
+                "valor": val,
+                "activo": True,
+            })
+            v_nom.set("")
+            v_fra.set("")
+            v_val.set("")
+            _refrescar_lista()
+
+        def _eliminar_extra():
+            sel = lista_box.curselection()
+            if sel:
+                extras_mem.pop(sel[0])
+                _refrescar_lista()
+
+        btns_ex = tk.Frame(marco_ex, bg=card)
+        btns_ex.pack(fill="x", pady=(6, 0))
+        tk.Button(btns_ex, text="+ Añadir comando", command=_anadir_extra, bg="#334155", fg=fg, relief="flat", padx=10, pady=3, cursor="hand2").pack(side="left")
+        tk.Button(btns_ex, text="Eliminar seleccionado", command=_eliminar_extra, bg="#334155", fg=fg, relief="flat", padx=10, pady=3, cursor="hand2").pack(side="left", padx=8)
+
+        # Pie: guardar y aplicar en vivo
+        pie = tk.Frame(root, bg=bg, padx=12, pady=10)
+        pie.pack(fill="x")
+
+        lbl_guardado = tk.Label(pie, text="", bg=bg, fg=verde, font=("Segoe UI", 9))
+        lbl_guardado.pack(side="left")
+
+        def _guardar_aplicar():
+            activos_dict = {k: bool(v.get()) for k, v in vars_chk.items()}
+            CFG.guardar_comandos(
+                vars_txt["escribir"].get(),
+                vars_txt["fin"].get(),
+                vars_txt["copiar"].get(),
+                vars_txt["pegar"].get(),
+                vars_txt["enter"].get(),
+                vars_txt["borrar"].get(),
+                vars_txt["reproducir"].get(),
+                vars_txt["parar_voz"].get(),
+                vars_txt["cambiar_ventana"].get(),
+                activos_dict,
+                extras_mem,
+            )
+            registrar("CONFIG", f"Panel de Comandos guardado (escribir={CFG.cmd_abrir_micro}, fin={CFG.cmd_cerrar_micro}, extra={len(CFG.comandos_extra)})")
+            lbl_guardado.config(text="✔ Guardado y aplicado en vivo")
+            root.after(2500, lambda: lbl_guardado.config(text=""))
+
+        tk.Button(
+            pie,
+            text="Guardar y aplicar",
+            command=_guardar_aplicar,
+            bg=verde,
+            fg="#052e16",
+            activebackground="#16a34a",
+            relief="flat",
+            padx=16,
+            pady=6,
+            font=("Segoe UI", 9, "bold"),
+            cursor="hand2",
+        ).pack(side="right")
+
+        def _tick_estado():
+            if not self._abierto:
+                return
+            est = self.escuchar.estado_actual()
+            if est == "grabando" and self.escuchar.dictado_continuo:
+                lbl_estado.config(text="ESCUCHAR > COMANDOS > ● ESCRIBIR (di 'fin' para volver a COMANDOS)", fg=rojo)
+                btn_accion.config(text="Terminar escritura (fin)", bg=rojo, command=self.escuchar.toggle_escritura_panel)
+            elif est == "guardia":
+                lbl_estado.config(text="ESCUCHAR > ● COMANDOS > acciones ('escribir', 'copiar', 'pegar', 'salir')", fg=verde)
+                btn_accion.config(text="Volver a ESCUCHAR", bg="#475569", command=self.escuchar.toggle_clic)
+            elif est == "listo":
+                lbl_estado.config(text="● ESCUCHAR > comandos > acciones (di 'escuchar' o pulsa para entrar)", fg="#38bdf8")
+                btn_accion.config(text="Entrar a COMANDOS", bg=acento, command=self.escuchar.toggle_clic)
+            elif est == "desactivado":
+                lbl_estado.config(text="● DESACTIVADO", fg=muted)
+                btn_accion.config(text="Activar micro", bg="#475569", command=self.escuchar.toggle_clic)
+            else:
+                lbl_estado.config(text=f"● {est.upper()}", fg="#38bdf8")
+            lbl_ultimo.config(text=f"Último comando detectado: {self.escuchar.ultimo_comando_log}")
+            root.after(400, _tick_estado)
+
+        _tick_estado()
+        root.mainloop()
+
+
+# =============================================================================
 # Aplicacion de bandeja del sistema (2 iconos independientes)
 # =============================================================================
 
@@ -3156,6 +4323,7 @@ class AppOndasTray:
         self.hwnd = None
         self.hablar = MotorHablar(self._notificar_actualizacion)
         self.escuchar = MotorEscuchar(self._notificar_actualizacion, motor_hablar=self.hablar)
+        self.panel_comandos = PanelComandos(self.escuchar)
         self._wndproc = WNDPROC(self._procesar_mensaje)
 
     def _guardar_preferencias(self):
@@ -3187,76 +4355,65 @@ class AppOndasTray:
         return nid
 
     def _agregar_iconos(self):
-        nid_h = self._nid(
-            ID_HABLAR, WM_ICONO_HABLAR,
-            f"hablar_{self.hablar.estado_actual()}",
-            self.hablar.tooltip_actual(),
-        )
         nid_e = self._nid(
             ID_ESCUCHAR, WM_ICONO_ESCUCHAR,
             f"escuchar_{self.escuchar.estado_actual()}",
             self.escuchar.tooltip_actual(),
         )
-        shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid_h))
         shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid_e))
 
     def _actualizar_iconos(self):
-        nid_h = self._nid(
-            ID_HABLAR, WM_ICONO_HABLAR,
-            f"hablar_{self.hablar.estado_actual()}",
-            self.hablar.tooltip_actual(),
-        )
         nid_e = self._nid(
             ID_ESCUCHAR, WM_ICONO_ESCUCHAR,
             f"escuchar_{self.escuchar.estado_actual()}",
             self.escuchar.tooltip_actual(),
         )
-        shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid_h))
         shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid_e))
 
     def _quitar_iconos(self):
-        for uid in (ID_HABLAR, ID_ESCUCHAR):
-            nid = NOTIFYICONDATAW()
-            nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
-            nid.hWnd = self.hwnd
-            nid.uID = uid
-            shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
+        nid = NOTIFYICONDATAW()
+        nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+        nid.hWnd = self.hwnd
+        nid.uID = ID_ESCUCHAR
+        shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
 
-    def _mostrar_menu(self, cual):
+    def _mostrar_menu(self, cual="escuchar"):
         menu = user32.CreatePopupMenu()
-        if cual == "hablar":
-            etiqueta = "Desactivar Hablar" if self.hablar.habilitado else "Activar Hablar"
-            user32.AppendMenuW(menu, MF_STRING, CMD_TOGGLE_HABLAR, etiqueta)
+        user32.AppendMenuW(menu, MF_STRING, CMD_PANEL_COMANDOS, "Panel de comandos...")
+        eti_rep = "Parar reproduccion" if self.hablar.hablando else "Reproducir portapapeles"
+        user32.AppendMenuW(menu, MF_STRING, CMD_REPRODUCIR_VOZ, eti_rep)
 
-            sub_vol = user32.CreatePopupMenu()
-            for cmd_id, pct, texto_item in NIVELES_VOLUMEN:
-                flags = MF_STRING | (MF_CHECKED if self.hablar.volumen_pct == pct else 0)
-                user32.AppendMenuW(sub_vol, flags, cmd_id, texto_item)
-            user32.AppendMenuW(menu, MF_POPUP, sub_vol, f"Volumen altavoz ({self.hablar.volumen_pct}%)")
-        else:
-            etiqueta = "Desactivar Escuchar" if self.escuchar.habilitado else "Activar Escuchar"
-            user32.AppendMenuW(menu, MF_STRING, CMD_TOGGLE_ESCUCHAR, etiqueta)
-
-            flags_cmd = MF_STRING | (MF_CHECKED if self.escuchar.comandos_voz else 0)
-            user32.AppendMenuW(menu, flags_cmd, CMD_TOGGLE_COMANDOS_VOZ, "Comandos voz")
-
-            flags_peg = MF_STRING | (MF_CHECKED if self.escuchar.auto_pegar_dictado else 0)
-            user32.AppendMenuW(menu, flags_peg, CMD_TOGGLE_AUTO_PEGAR, "Auto-pegar al dictar")
-
-            flags_rap = MF_STRING | (MF_CHECKED if self.escuchar.modo_rapido else 0)
-            user32.AppendMenuW(menu, flags_rap, CMD_TOGGLE_MODO_RAPIDO, "Modo rapido (texto limpio)")
-
-            flags_dir = MF_STRING | (MF_CHECKED if self.escuchar.escritura_directo else 0)
-            user32.AppendMenuW(menu, flags_dir, CMD_TOGGLE_DIRECTO, "Escritura en directo")
-
-            flags_fil = MF_STRING | (MF_CHECKED if self.escuchar.filtros_auto else 0)
-            user32.AppendMenuW(menu, flags_fil, CMD_TOGGLE_FILTROS_AUTO, "Filtros auto")
-
-            flags_sil = MF_STRING | (MF_CHECKED if self.escuchar.ignorar_silencio else 0)
-            user32.AppendMenuW(menu, flags_sil, CMD_TOGGLE_IGNORAR_SILENCIO, "Ignorar Silencio")
+        sub_vol = user32.CreatePopupMenu()
+        for cmd_id, pct, texto_item in NIVELES_VOLUMEN:
+            flags = MF_STRING | (MF_CHECKED if self.hablar.volumen_pct == pct else 0)
+            user32.AppendMenuW(sub_vol, flags, cmd_id, texto_item)
+        user32.AppendMenuW(menu, MF_POPUP, sub_vol, f"Volumen reproduccion ({self.hablar.volumen_pct}%)")
 
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
-        user32.AppendMenuW(menu, MF_STRING, CMD_CERRAR_AMBOS, "Cerrar Escuchar y Hablar")
+
+        etiqueta = "Desactivar Escuchar" if self.escuchar.habilitado else "Activar Escuchar"
+        user32.AppendMenuW(menu, MF_STRING, CMD_TOGGLE_ESCUCHAR, etiqueta)
+
+        flags_cmd = MF_STRING | (MF_CHECKED if self.escuchar.comandos_voz else 0)
+        user32.AppendMenuW(menu, flags_cmd, CMD_TOGGLE_COMANDOS_VOZ, "Comandos voz")
+
+        flags_peg = MF_STRING | (MF_CHECKED if self.escuchar.auto_pegar_dictado else 0)
+        user32.AppendMenuW(menu, flags_peg, CMD_TOGGLE_AUTO_PEGAR, "Auto-pegar al dictar")
+
+        flags_rap = MF_STRING | (MF_CHECKED if self.escuchar.modo_rapido else 0)
+        user32.AppendMenuW(menu, flags_rap, CMD_TOGGLE_MODO_RAPIDO, "Modo rapido (texto limpio)")
+
+        flags_dir = MF_STRING | (MF_CHECKED if self.escuchar.escritura_directo else 0)
+        user32.AppendMenuW(menu, flags_dir, CMD_TOGGLE_DIRECTO, "Escritura en directo")
+
+        flags_fil = MF_STRING | (MF_CHECKED if self.escuchar.filtros_auto else 0)
+        user32.AppendMenuW(menu, flags_fil, CMD_TOGGLE_FILTROS_AUTO, "Filtros auto")
+
+        flags_sil = MF_STRING | (MF_CHECKED if self.escuchar.ignorar_silencio else 0)
+        user32.AppendMenuW(menu, flags_sil, CMD_TOGGLE_IGNORAR_SILENCIO, "Ignorar Silencio")
+
+        user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
+        user32.AppendMenuW(menu, MF_STRING, CMD_CERRAR_AMBOS, "Cerrar ONDAS")
 
         pt = wt.POINT()
         user32.GetCursorPos(ctypes.byref(pt))
@@ -3328,6 +4485,11 @@ class AppOndasTray:
                 self.escuchar.alternar_escritura_directo()
                 self._guardar_preferencias()
                 registrar("CONFIG", f"escritura_directo={self.escuchar.escritura_directo}")
+            elif cmd == CMD_PANEL_COMANDOS:
+                self.panel_comandos.abrir()
+            elif cmd == CMD_REPRODUCIR_VOZ:
+                self.hablar.habilitado = True
+                self.hablar.toggle_clic()
             elif cmd == CMD_CERRAR_AMBOS:
                 self.cerrar()
             else:
@@ -3346,7 +4508,8 @@ class AppOndasTray:
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
     def cerrar(self):
-        registrar("SISTEMA", "Cierre de ONDAS (Hablar y Escuchar)")
+        registrar("SISTEMA", "Cierre de ONDAS v3 (Hablar y Escuchar)")
+        self.panel_comandos.cerrar()
         self.hablar.detener_todo()
         self.escuchar.detener_todo()
         self._quitar_iconos()
@@ -3358,7 +4521,7 @@ class AppOndasTray:
     def ejecutar(self):
         registrar(
             "SISTEMA",
-            f"Inicio de ONDAS v2 | hablar={self.hablar.habilitado}({self.hablar.volumen_pct}%) "
+            f"Inicio de ONDAS v3 | hablar={self.hablar.habilitado}({self.hablar.volumen_pct}%) "
             f"escuchar={self.escuchar.habilitado} comandos_voz={self.escuchar.comandos_voz} "
             f"auto_pegar={self.escuchar.auto_pegar_dictado} modo_rapido={self.escuchar.modo_rapido} "
             f"directo={self.escuchar.escritura_directo} filtros_auto={self.escuchar.filtros_auto} "
