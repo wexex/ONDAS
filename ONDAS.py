@@ -2126,6 +2126,7 @@ class MotorEscuchar:
         self._ultimo_enter_ts = 0.0
         self._ultimo_salto_ts = 0.0
         self._ultimo_sel_ts = 0.0
+        self._silenciar_hasta = 0.0
         self._movil_ultimo_ts = 0.0
         self._movil_origen = ""
 
@@ -2228,6 +2229,7 @@ class MotorEscuchar:
             if (ahora - self._ultimo_borrado_ts) < 0.85:
                 return 0
             self._ultimo_borrado_ts = ahora
+        self._pausar_tras_comando(0.45)
         borrar_ultima_palabra_teclado()
         return 1
 
@@ -2238,6 +2240,7 @@ class MotorEscuchar:
             if (ahora - self._ultimo_enter_ts) < 0.85:
                 return 0
             self._ultimo_enter_ts = ahora
+        self._pausar_tras_comando(0.45)
         enviar_tecla(VK_RETURN)
         return 1
 
@@ -2248,6 +2251,7 @@ class MotorEscuchar:
             if (ahora - self._ultimo_salto_ts) < 0.85:
                 return 0
             self._ultimo_salto_ts = ahora
+        self._pausar_tras_comando(0.45)
         escribir_texto_unicode("\n")
         return 1
 
@@ -2258,6 +2262,7 @@ class MotorEscuchar:
             if (ahora - self._ultimo_sel_ts) < 0.85:
                 return 0
             self._ultimo_sel_ts = ahora
+        self._pausar_tras_comando(0.45)
         enviar_atajo_ctrl(0x41)
         return 1
 
@@ -2654,6 +2659,10 @@ class MotorEscuchar:
         }
         return mensajes[est]
 
+    def _pausar_tras_comando(self, duracion_s=0.45):
+        """Aplica un breve silencio de limpieza tras ejecutar un comando en escritura para no colar restos."""
+        self._silenciar_hasta = max(self._silenciar_hasta, time.time() + duracion_s)
+
     def movil_conectado(self):
         return (time.time() - self._movil_ultimo_ts) < 1.2
 
@@ -2770,8 +2779,8 @@ class MotorEscuchar:
                 continue
 
             ahora = time.time()
-            # Descartar audio justo tras nuestros propios pitidos de confirmacion
-            if ahora < silenciar_hasta:
+            # Descartar audio justo tras nuestros propios pitidos o comandos en escritura
+            if ahora < silenciar_hasta or ahora < self._silenciar_hasta:
                 continue
 
             if rec_guardia is None:
@@ -2899,7 +2908,7 @@ class MotorEscuchar:
 
                 if cmd_bor_vivo and (ahora - ultimo_cmd_ts) > 0.7:
                     ultimo_cmd_ts = ahora
-                    silenciar_hasta = ahora + 0.25
+                    self._pausar_tras_comando(0.45)
                     self.ultimo_comando_log = f"borrar palabra ('{cmd_bor_vivo}')"
                     registrar("COMANDO", f"Borrar ultima palabra en vivo ('{cmd_bor_vivo}')")
                     self._consumir_directo()
@@ -2926,7 +2935,7 @@ class MotorEscuchar:
 
                 if cmd_env_vivo and (ahora - ultimo_cmd_ts) > 0.7:
                     ultimo_cmd_ts = ahora
-                    silenciar_hasta = ahora + 0.25
+                    self._pausar_tras_comando(0.45)
                     era_directo = self._directo_activo()
                     emitidas_prev = self._consumir_directo()
                     bloques_prev = self._bloques_continuo
@@ -2964,7 +2973,7 @@ class MotorEscuchar:
 
                 if cmd_salto_vivo and (ahora - ultimo_cmd_ts) > 0.7:
                     ultimo_cmd_ts = ahora
-                    silenciar_hasta = ahora + 0.25
+                    self._pausar_tras_comando(0.45)
                     era_directo = self._directo_activo()
                     emitidas_prev = self._consumir_directo()
                     bloques_prev = self._bloques_continuo
@@ -3002,7 +3011,7 @@ class MotorEscuchar:
 
                 if cmd_del_vivo and (ahora - ultimo_cmd_ts) > 0.7:
                     ultimo_cmd_ts = ahora
-                    silenciar_hasta = ahora + 0.25
+                    self._pausar_tras_comando(0.45)
                     self._consumir_directo()
                     self._bloques_continuo = []
                     tiempo_voz_trozo = 0.0
@@ -3027,7 +3036,7 @@ class MotorEscuchar:
 
                 if cmd_sel_vivo and (ahora - ultimo_cmd_ts) > 0.7:
                     ultimo_cmd_ts = ahora
-                    silenciar_hasta = ahora + 0.25
+                    self._pausar_tras_comando(0.45)
                     self._consumir_directo()
                     self._bloques_continuo = []
                     tiempo_voz_trozo = 0.0
