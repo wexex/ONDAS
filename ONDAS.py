@@ -290,6 +290,38 @@ class ConfigOndas:
         self.movil_ganancia_auto_max = max(1.0, self.parser.getfloat("movil", "ganancia_auto_max", fallback=25.0))
         self.movil_umbral_vad_mult = max(1.2, self.parser.getfloat("movil", "umbral_vad_mult", fallback=2.0))
         self.movil_filtros_auto = self.parser.getboolean("movil", "filtros_auto", fallback=False)
+        self._perfiles_micro = {}
+
+    def obtener_perfil_micro(self, micro_id, es_movil=False):
+        """Obtiene (o crea automaticamente en config.conf) el perfil individual de un microfono concreto."""
+        limpio = re.sub(r"[^a-z0-9_]+", "_", _normalizar_cmd(micro_id)).strip("_")[:40]
+        if not limpio:
+            limpio = "movil" if es_movil else "pc"
+        if limpio in self._perfiles_micro:
+            return self._perfiles_micro[limpio]
+
+        seccion = f"micro:{limpio}"
+        creado = False
+        if seccion not in self.parser:
+            self.parser[seccion] = {
+                "ganancia_auto_max": str(self.movil_ganancia_auto_max if es_movil else self.ganancia_auto_max),
+                "umbral_vad_mult": str(self.movil_umbral_vad_mult if es_movil else 1.9),
+                "filtros_auto": "true" if (self.movil_filtros_auto if es_movil else self.filtros_auto) else "false",
+            }
+            creado = True
+
+        gan_max = max(1.0, self.parser.getfloat(seccion, "ganancia_auto_max", fallback=25.0 if es_movil else self.ganancia_auto_max))
+        vad_mult = max(1.2, self.parser.getfloat(seccion, "umbral_vad_mult", fallback=2.0 if es_movil else 1.9))
+        filtros = self.parser.getboolean(seccion, "filtros_auto", fallback=self.movil_filtros_auto if es_movil else self.filtros_auto)
+        perfil = (limpio, gan_max, vad_mult, filtros)
+        self._perfiles_micro[limpio] = perfil
+        if creado:
+            try:
+                with open(self.ruta, "w", encoding="utf-8") as fh:
+                    self.parser.write(fh)
+            except Exception:
+                pass
+        return perfil
 
     def guardar_comandos(
         self,
@@ -2129,6 +2161,7 @@ class MotorEscuchar:
         self._silenciar_hasta = 0.0
         self._movil_ultimo_ts = 0.0
         self._movil_origen = ""
+        self._micro_pc_id = self._detectar_id_micro_pc()
 
         self._stream = None
         self._cola_audio = queue.Queue(maxsize=200)
@@ -2663,14 +2696,26 @@ class MotorEscuchar:
         """Aplica un breve silencio de limpieza tras ejecutar un comando en escritura para no colar restos."""
         self._silenciar_hasta = max(self._silenciar_hasta, time.time() + duracion_s)
 
+    def _detectar_id_micro_pc(self):
+        """Obtiene dinamicamente el nombre del microfono de entrada activo en Windows."""
+        try:
+            info = sd.query_devices(kind="input")
+            nom = str(info.get("name", "")).strip() if isinstance(info, dict) else ""
+            if nom:
+                return f"pc_{nom}"
+        except Exception:
+            pass
+        return "pc_local"
+
     def movil_conectado(self):
         return (time.time() - self._movil_ultimo_ts) < 1.2
 
     def perfil_audio_actual(self):
-        """Devuelve (nombre_perfil, ganancia_max, mult_vad, usar_filtros) segun el micro activo."""
+        """Devuelve (micro_id, ganancia_max, mult_vad, usar_filtros) individual del microfono activo."""
         if self.movil_conectado():
-            return ("movil", CFG.movil_ganancia_auto_max, CFG.movil_umbral_vad_mult, CFG.movil_filtros_auto)
-        return ("pc", CFG.ganancia_auto_max, 1.9, self.filtros_auto)
+            id_m = self._movil_origen or "movil"
+            return CFG.obtener_perfil_micro(id_m, es_movil=True)
+        return CFG.obtener_perfil_micro(self._micro_pc_id, es_movil=False)
 
     def inyectar_audio_movil(self, bloque_f32, origen="movil"):
         """Recibe bloques 16 kHz mono desde el navegador del movil y los inyecta en la cola de audio."""
@@ -4280,6 +4325,8 @@ HTML_MICRO_MOVIL = """<!doctype html>
   <button id="btn">Micro ON</button>
   <div class="barra"><div id="nivel"></div><div id="marca"></div></div>
   <div class="ctrl">
+    <label><span>Nombre de este micro</span></label>
+    <input id="inNom" type="text" placeholder="ej. movil_victor" style="width:100%;padding:6px 8px;margin-bottom:10px;border-radius:6px;border:none;background:#0f172a;color:#f8fafc;">
     <label><span>Ganancia micro</span><b id="vGan">100%</b></label>
     <input id="slGan" type="range" min="20" max="150" value="100">
     <label><span>Filtro ruido (puerta)</span><b id="vPue">4%</b></label>
@@ -4296,11 +4343,17 @@ const niv = document.getElementById('nivel');
 const marca = document.getElementById('marca');
 const slGan = document.getElementById('slGan');
 const slPue = document.getElementById('slPue');
+const inNom = document.getElementById('inNom');
 const vGan = document.getElementById('vGan');
 const vPue = document.getElementById('vPue');
 
 if (localStorage.getItem('ondas_gan_v2')) slGan.value = localStorage.getItem('ondas_gan_v2');
 if (localStorage.getItem('ondas_pue_v2')) slPue.value = localStorage.getItem('ondas_pue_v2');
+if (localStorage.getItem('ondas_nom')) inNom.value = localStorage.getItem('ondas_nom');
+inNom.oninput = () => {
+  localStorage.setItem('ondas_nom', inNom.value.trim());
+  if (ws && ws.readyState === 1 && inNom.value.trim()) ws.send('ID:' + inNom.value.trim());
+};
 function actSliders() {
   vGan.textContent = slGan.value + '%';
   vPue.textContent = slPue.value + '%';
@@ -4353,6 +4406,7 @@ async function iniciar() {
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => {
       activo = true;
+      if (inNom.value.trim()) ws.send('ID:' + inNom.value.trim());
       btn.classList.add('on');
       btn.textContent = 'Micro OFF';
       est.textContent = '● Conectado — enviando voz a ONDAS';
@@ -4585,6 +4639,7 @@ class ServidorMicroMovil:
                 pass
 
     def _bucle_ws(self, conn, origen="movil"):
+        micro_id = f"movil_{origen}"
         while not self._detener.is_set():
             hdr = self._recv_exacto(conn, 2)
             if not hdr:
@@ -4615,10 +4670,16 @@ class ServidorMicroMovil:
             if opcode == 0x9:  # Ping -> Pong
                 conn.sendall(bytes([0x8A, 0x00]))
                 continue
+            if opcode == 0x1 and payload:  # Text frame: ID:<nombre_micro>
+                txt_ws = payload.decode("utf-8", errors="ignore").strip()
+                if txt_ws.startswith("ID:") and txt_ws[3:].strip():
+                    micro_id = f"movil_{txt_ws[3:].strip()}"
+                    registrar("SISTEMA", f"Micro movil identificado como '{micro_id}' ({origen})")
+                continue
             if opcode == 0x2 and len(payload) >= 4:  # Binary Float32 PCM 16 kHz
                 n_val = (len(payload) // 4) * 4
                 bloque = np.frombuffer(payload[:n_val], dtype=np.float32).copy()
-                self.escuchar.inyectar_audio_movil(bloque, origen=origen)
+                self.escuchar.inyectar_audio_movil(bloque, origen=micro_id)
 
 
 # =============================================================================
@@ -4948,10 +5009,11 @@ class PanelComandos:
                 lbl_estado.config(text=f"● {est.upper()}", fg="#38bdf8")
             lbl_ultimo.config(text=f"Último comando detectado: {self.escuchar.ultimo_comando_log}")
             if self.servidor_movil and self.servidor_movil.activo:
+                nom_p, gan_p, vad_p, _ = self.escuchar.perfil_audio_actual()
                 if self.escuchar.movil_conectado():
-                    lbl_movil.config(text=f"Perfil activo: MOVIL ({self.escuchar._movil_origen}) — {self.servidor_movil.url_actual()}", fg=verde)
+                    lbl_movil.config(text=f"Micro activo: [{nom_p}] (gan={gan_p}x, vad={vad_p}x) — {self.servidor_movil.url_actual()}", fg=verde)
                 else:
-                    lbl_movil.config(text=f"Perfil activo: PC (USB) | Móvil listo en {self.servidor_movil.url_actual()}", fg="#38bdf8")
+                    lbl_movil.config(text=f"Micro activo: [{nom_p}] | Móvil en {self.servidor_movil.url_actual()}", fg="#38bdf8")
             else:
                 lbl_movil.config(text="Micro móvil: desactivado (actívalo en el clic derecho del icono)", fg=muted)
             root.after(400, _tick_estado)
