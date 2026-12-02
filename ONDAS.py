@@ -4389,7 +4389,7 @@ HTML_MICRO_MOVIL = """<!doctype html>
   </div>
   <p class="tip">Ajuste y balanceo 100% automáticos en ONDAS. Puedes dejar el micro del PC y varios móviles activos a la vez.</p>
 <script>
-let ws = null, ctx = null, proc = null, src = null, stream = null, activo = false;
+let ws = null, ctx = null, worklet = null, src = null, stream = null, wakeLock = null, activo = false;
 let cola = [];
 const btn = document.getElementById('btn');
 const est = document.getElementById('estado');
@@ -4401,6 +4401,19 @@ inNom.oninput = () => {
   localStorage.setItem('ondas_nom', inNom.value.trim());
   if (ws && ws.readyState === 1 && inNom.value.trim()) ws.send('ID:' + inNom.value.trim());
 };
+
+const WORKLET_CODE = `
+class OndasCapture extends AudioWorkletProcessor {
+  process(inputs) {
+    const inp = inputs[0];
+    if (inp && inp[0] && inp[0].length > 0) {
+      this.port.postMessage(inp[0]);
+    }
+    return true;
+  }
+}
+registerProcessor('ondas-capture', OndasCapture);
+`;
 
 function remuestrear16k(input, srOrig) {
   if (srOrig === 16000) return input;
@@ -4424,7 +4437,8 @@ function parar() {
   btn.textContent = 'Micro ON';
   est.textContent = 'Desconectado (vuelve al micro del PC)';
   niv.style.width = '0%';
-  if (proc) { try { proc.disconnect(); } catch {} proc = null; }
+  if (wakeLock) { try { wakeLock.release(); } catch {} wakeLock = null; }
+  if (worklet) { try { worklet.disconnect(); } catch {} worklet = null; }
   if (src) { try { src.disconnect(); } catch {} src = null; }
   if (ctx) { try { ctx.close(); } catch {} ctx = null; }
   if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
@@ -4432,40 +4446,66 @@ function parar() {
   cola = [];
 }
 
+function enviarBloque(datos, sr) {
+  if (!activo || !ws || ws.readyState !== 1) return;
+  let suma = 0;
+  for (let i = 0; i < datos.length; i++) suma += datos[i] * datos[i];
+  const rms = Math.sqrt(suma / datos.length);
+  niv.style.width = Math.min(100, Math.round(rms * 320)) + '%';
+  const r16 = remuestrear16k(datos, sr);
+  for (let i = 0; i < r16.length; i++) cola.push(r16[i]);
+  while (cola.length >= 1600) {
+    const bloque = new Float32Array(cola.splice(0, 1600));
+    ws.send(bloque.buffer);
+  }
+}
+
 async function iniciar() {
   try {
     est.textContent = 'Pidiendo permiso de micrófono...';
     stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false }
+      audio: {
+        channelCount: 1,
+        sampleRate: { ideal: 16000 },
+        echoCancellation: false,
+        noiseSuppression: true,
+        autoGainControl: true,
+        googHighpassFilter: true
+      }
     });
+    if ('wakeLock' in navigator) {
+      try { wakeLock = await navigator.wakeLock.request('screen'); } catch {}
+    }
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     ws = new WebSocket(proto + '//' + location.host + '/ws');
     ws.binaryType = 'arraybuffer';
-    ws.onopen = () => {
+    ws.onopen = async () => {
       activo = true;
       if (inNom.value.trim()) ws.send('ID:' + inNom.value.trim());
       btn.classList.add('on');
       btn.textContent = 'Micro OFF';
-      est.textContent = '● Conectado — ajuste automático activo';
-      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      try {
+        ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+      } catch {
+        ctx = new (window.AudioContext || window.webkitAudioContext)();
+      }
       src = ctx.createMediaStreamSource(stream);
-      proc = ctx.createScriptProcessor(2048, 1, 1);
-      proc.onaudioprocess = (ev) => {
-        if (!activo || !ws || ws.readyState !== 1) return;
-        const datos = ev.inputBuffer.getChannelData(0);
-        let suma = 0;
-        for (let i = 0; i < datos.length; i++) suma += datos[i] * datos[i];
-        const rms = Math.sqrt(suma / datos.length);
-        niv.style.width = Math.min(100, Math.round(rms * 360)) + '%';
-        const r16 = remuestrear16k(datos, ctx.sampleRate);
-        for (let i = 0; i < r16.length; i++) cola.push(r16[i]);
-        while (cola.length >= 1600) {
-          const bloque = new Float32Array(cola.splice(0, 1600));
-          ws.send(bloque.buffer);
-        }
-      };
-      src.connect(proc);
-      proc.connect(ctx.destination);
+      if (ctx.audioWorklet) {
+        const blob = new Blob([WORKLET_CODE], { type: 'application/javascript' });
+        const urlW = URL.createObjectURL(blob);
+        await ctx.audioWorklet.addModule(urlW);
+        URL.revokeObjectURL(urlW);
+        worklet = new AudioWorkletNode(ctx, 'ondas-capture');
+        worklet.port.onmessage = (ev) => enviarBloque(ev.data, ctx.sampleRate);
+        src.connect(worklet);
+        est.textContent = '● Conectado (AudioWorklet ' + ctx.sampleRate + ' Hz)';
+      } else {
+        worklet = ctx.createScriptProcessor(2048, 1, 1);
+        worklet.onaudioprocess = (ev) => enviarBloque(ev.inputBuffer.getChannelData(0), ctx.sampleRate);
+        src.connect(worklet);
+        worklet.connect(ctx.destination);
+        est.textContent = '● Conectado (' + ctx.sampleRate + ' Hz)';
+      }
     };
     ws.onclose = () => { if (activo) parar(); };
     ws.onerror = () => { est.textContent = 'Error de conexión WebSocket'; parar(); };
