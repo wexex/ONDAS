@@ -287,6 +287,9 @@ class ConfigOndas:
         self.max_lineas_log = max(200, self.parser.getint("registro", "max_lineas_log", fallback=2000))
         self.micro_movil = self.parser.getboolean("movil", "activo", fallback=True)
         self.puerto_movil = max(1024, min(65535, self.parser.getint("movil", "puerto", fallback=8765)))
+        self.movil_ganancia_auto_max = max(1.0, self.parser.getfloat("movil", "ganancia_auto_max", fallback=8.0))
+        self.movil_umbral_vad_mult = max(1.2, self.parser.getfloat("movil", "umbral_vad_mult", fallback=2.6))
+        self.movil_filtros_auto = self.parser.getboolean("movil", "filtros_auto", fallback=False)
 
     def guardar_comandos(
         self,
@@ -2124,6 +2127,7 @@ class MotorEscuchar:
         self._ultimo_salto_ts = 0.0
         self._ultimo_sel_ts = 0.0
         self._movil_ultimo_ts = 0.0
+        self._movil_origen = ""
 
         self._stream = None
         self._cola_audio = queue.Queue(maxsize=200)
@@ -2653,11 +2657,18 @@ class MotorEscuchar:
     def movil_conectado(self):
         return (time.time() - self._movil_ultimo_ts) < 1.2
 
-    def inyectar_audio_movil(self, bloque_f32):
+    def perfil_audio_actual(self):
+        """Devuelve (nombre_perfil, ganancia_max, mult_vad, usar_filtros) segun el micro activo."""
+        if self.movil_conectado():
+            return ("movil", CFG.movil_ganancia_auto_max, CFG.movil_umbral_vad_mult, CFG.movil_filtros_auto)
+        return ("pc", CFG.ganancia_auto_max, 1.9, self.filtros_auto)
+
+    def inyectar_audio_movil(self, bloque_f32, origen="movil"):
         """Recibe bloques 16 kHz mono desde el navegador del movil y los inyecta en la cola de audio."""
         if not self.habilitado or bloque_f32 is None or len(bloque_f32) == 0:
             return
         self._movil_ultimo_ts = time.time()
+        self._movil_origen = str(origen or "movil")
         if self.grabando and not self.dictado_continuo:
             self._bloques_manual.append(bloque_f32)
         if self.comandos_voz or self.micro_activo or self.dictado_continuo:
@@ -2740,6 +2751,7 @@ class MotorEscuchar:
         ultimo_cmd_ts = 0.0
         silenciar_hasta = 0.0
         modo_previo = None
+        perfil_previo = None
 
         while not self._evento_detener_hilo.is_set():
             try:
@@ -2779,6 +2791,15 @@ class MotorEscuchar:
                 modo_previo = modo_actual
 
             # Paso-banda vocal orden 4 en streaming (hunde zumbido 50Hz -40dB sin tocar la voz)
+            perfil_nom, gan_max_p, vad_mult_p, _ = self.perfil_audio_actual()
+            if perfil_nom != perfil_previo:
+                ruido_ema = None
+                gan_ema = 2.0 if perfil_nom == "movil" else 20.0
+                if perfil_previo is not None:
+                    origen_txt = f" ({self._movil_origen})" if perfil_nom == "movil" and self._movil_origen else ""
+                    registrar("SISTEMA", f"Cambio automatico de perfil de microfono: {perfil_previo} -> {perfil_nom}{origen_txt} (gan_max={gan_max_p}x, vad={vad_mult_p}x)")
+                perfil_previo = perfil_nom
+
             filtrado, zi_vad = signal.sosfilt(sos_vad, bloque.astype(np.float64), zi=zi_vad)
             filtrado = filtrado.astype(np.float32)
 
@@ -2790,7 +2811,7 @@ class MotorEscuchar:
             if ruido_ema is None:
                 ruido_ema = max(1e-5, rms_f)
 
-            umbral_vad = max(1e-4, ruido_ema * 1.9)
+            umbral_vad = max(1e-4, ruido_ema * vad_mult_p)
             es_voz = rms_f >= umbral_vad
             if not es_voz:
                 ruido_ema = 0.90 * ruido_ema + 0.10 * rms_f
@@ -2798,9 +2819,9 @@ class MotorEscuchar:
                 # Si el ruido de fondo sube muy lento, adaptarse suavemente
                 ruido_ema = 0.997 * ruido_ema + 0.003 * min(rms_f, ruido_ema * 1.5)
 
-            # Ganancia adaptativa para que Vosk de comandos oiga incluso en micros muy bajos
+            # Ganancia adaptativa segun el perfil del microfono activo (PC vs Movil)
             if es_voz:
-                gan_obj = min(CFG.ganancia_auto_max, max(1.0, 0.50 / pico_b))
+                gan_obj = min(gan_max_p, max(1.0, 0.50 / pico_b))
                 gan_ema = 0.65 * gan_ema + 0.35 * gan_obj
             bloque_amp = np.tanh(filtrado * gan_ema).astype(np.float32)
             pcm_bytes = np.clip(bloque_amp * 32767.0, -32768, 32767).astype(np.int16).tobytes()
@@ -3445,15 +3466,16 @@ class MotorEscuchar:
         self._lanzar_procesado(bloques, auto_pegar=False, recortar_clic=True, limpiar_cierre=False)
 
     def _preparar_audio_directo(self, bloques):
-        """Aplica filtros y ganancia automatica al bloque actual para inferencia Parakeet en directo."""
+        """Aplica filtros y ganancia automatica segun el perfil activo (PC o Movil)."""
         audio_bruto = np.concatenate(bloques, axis=0).flatten()
         duracion_total = len(audio_bruto) / float(FRECUENCIA_MUESTREO)
-        if self.filtros_auto:
+        _, gan_max_p, _, usar_filtros = self.perfil_audio_actual()
+        if usar_filtros:
             audio_bruto = aplicar_filtros_auto(audio_bruto, FRECUENCIA_MUESTREO)
         p99 = float(np.percentile(np.abs(audio_bruto), 99))
         if p99 < 8e-4:
             return None, duracion_total, 1.0
-        ganancia = min(CFG.ganancia_auto_max, max(1.0, 0.60 / p99))
+        ganancia = min(gan_max_p, max(1.0, 0.60 / p99))
         audio_stt = np.tanh(audio_bruto * ganancia).astype(np.float32) if ganancia > 1.0 else audio_bruto.astype(np.float32)
         return audio_stt, duracion_total, ganancia
 
@@ -4534,7 +4556,7 @@ class ServidorMicroMovil:
                 conn.sendall(resp.encode())
                 conn.settimeout(30.0)
                 registrar("SISTEMA", f"Micro movil conectado desde {addr[0]}")
-                self._bucle_ws(conn)
+                self._bucle_ws(conn, addr[0])
                 registrar("SISTEMA", f"Micro movil desconectado ({addr[0]})")
             else:
                 cuerpo = HTML_MICRO_MOVIL.encode("utf-8")
@@ -4553,7 +4575,7 @@ class ServidorMicroMovil:
             except Exception:
                 pass
 
-    def _bucle_ws(self, conn):
+    def _bucle_ws(self, conn, origen="movil"):
         while not self._detener.is_set():
             hdr = self._recv_exacto(conn, 2)
             if not hdr:
@@ -4587,7 +4609,7 @@ class ServidorMicroMovil:
             if opcode == 0x2 and len(payload) >= 4:  # Binary Float32 PCM 16 kHz
                 n_val = (len(payload) // 4) * 4
                 bloque = np.frombuffer(payload[:n_val], dtype=np.float32).copy()
-                self.escuchar.inyectar_audio_movil(bloque)
+                self.escuchar.inyectar_audio_movil(bloque, origen=origen)
 
 
 # =============================================================================
@@ -4917,8 +4939,10 @@ class PanelComandos:
                 lbl_estado.config(text=f"● {est.upper()}", fg="#38bdf8")
             lbl_ultimo.config(text=f"Último comando detectado: {self.escuchar.ultimo_comando_log}")
             if self.servidor_movil and self.servidor_movil.activo:
-                est_m = "CONECTADO" if self.escuchar.movil_conectado() else "esperando navegador"
-                lbl_movil.config(text=f"Micro móvil: {self.servidor_movil.url_actual()}  ({est_m})", fg=verde if self.escuchar.movil_conectado() else "#38bdf8")
+                if self.escuchar.movil_conectado():
+                    lbl_movil.config(text=f"Perfil activo: MOVIL ({self.escuchar._movil_origen}) — {self.servidor_movil.url_actual()}", fg=verde)
+                else:
+                    lbl_movil.config(text=f"Perfil activo: PC (USB) | Móvil listo en {self.servidor_movil.url_actual()}", fg="#38bdf8")
             else:
                 lbl_movil.config(text="Micro móvil: desactivado (actívalo en el clic derecho del icono)", fg=muted)
             root.after(400, _tick_estado)
