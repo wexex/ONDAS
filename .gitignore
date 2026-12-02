@@ -9,6 +9,7 @@ modelo_whisper_base/
 modelo_parakeet/
 modelo_es/
 cert_movil/
+*.local.conf
 REGISTROS/
 RESPALDOS/
 .venv/

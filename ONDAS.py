@@ -63,6 +63,7 @@ except Exception:
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.conf"
+MICROFONOS_LOCAL_PATH = BASE_DIR / "microfonos.local.conf"
 MODELO_VOSK_DIR = BASE_DIR / "modelo_vosk"
 MODELO_WHISPER_DIR = BASE_DIR / "modelo_whisper"
 MODELO_WHISPER_BASE_DIR = BASE_DIR / "modelo_whisper_base"
@@ -291,9 +292,13 @@ class ConfigOndas:
         self.movil_umbral_vad_mult = max(1.2, self.parser.getfloat("movil", "umbral_vad_mult", fallback=2.0))
         self.movil_filtros_auto = self.parser.getboolean("movil", "filtros_auto", fallback=False)
         self._perfiles_micro = {}
+        self.ruta_micros_local = MICROFONOS_LOCAL_PATH
+        self.parser_micros = configparser.ConfigParser()
+        if self.ruta_micros_local.is_file():
+            self.parser_micros.read(self.ruta_micros_local, encoding="utf-8")
 
     def obtener_perfil_micro(self, micro_id, es_movil=False):
-        """Obtiene (o crea automaticamente en config.conf) el perfil individual de un microfono concreto."""
+        """Obtiene (o crea en microfonos.local.conf, ignorado por Git) el perfil individual de un microfono."""
         limpio = re.sub(r"[^a-z0-9_]+", "_", _normalizar_cmd(micro_id)).strip("_")[:40]
         if not limpio:
             limpio = "movil" if es_movil else "pc"
@@ -302,23 +307,23 @@ class ConfigOndas:
 
         seccion = f"micro:{limpio}"
         creado = False
-        if seccion not in self.parser:
-            self.parser[seccion] = {
+        if seccion not in self.parser_micros:
+            self.parser_micros[seccion] = {
                 "ganancia_auto_max": str(self.movil_ganancia_auto_max if es_movil else self.ganancia_auto_max),
                 "umbral_vad_mult": str(self.movil_umbral_vad_mult if es_movil else 1.9),
                 "filtros_auto": "true" if (self.movil_filtros_auto if es_movil else self.filtros_auto) else "false",
             }
             creado = True
 
-        gan_max = max(1.0, self.parser.getfloat(seccion, "ganancia_auto_max", fallback=25.0 if es_movil else self.ganancia_auto_max))
-        vad_mult = max(1.2, self.parser.getfloat(seccion, "umbral_vad_mult", fallback=2.0 if es_movil else 1.9))
-        filtros = self.parser.getboolean(seccion, "filtros_auto", fallback=self.movil_filtros_auto if es_movil else self.filtros_auto)
+        gan_max = max(1.0, self.parser_micros.getfloat(seccion, "ganancia_auto_max", fallback=25.0 if es_movil else self.ganancia_auto_max))
+        vad_mult = max(1.2, self.parser_micros.getfloat(seccion, "umbral_vad_mult", fallback=2.0 if es_movil else 1.9))
+        filtros = self.parser_micros.getboolean(seccion, "filtros_auto", fallback=self.movil_filtros_auto if es_movil else self.filtros_auto)
         perfil = (limpio, gan_max, vad_mult, filtros)
         self._perfiles_micro[limpio] = perfil
         if creado:
             try:
-                with open(self.ruta, "w", encoding="utf-8") as fh:
-                    self.parser.write(fh)
+                with open(self.ruta_micros_local, "w", encoding="utf-8") as fh:
+                    self.parser_micros.write(fh)
             except Exception:
                 pass
         return perfil
@@ -4385,7 +4390,7 @@ HTML_MICRO_MOVIL = """<!doctype html>
   <div class="barra"><div id="nivel"></div></div>
   <div class="ctrl">
     <label>Nombre de este micro (opcional)</label>
-    <input id="inNom" type="text" placeholder="ej. movil_victor" style="width:100%;padding:8px 10px;border-radius:6px;border:none;background:#0f172a;color:#f8fafc;font-size:.95rem;">
+    <input id="inNom" type="text" placeholder="ej. movil_salon" style="width:100%;padding:8px 10px;border-radius:6px;border:none;background:#0f172a;color:#f8fafc;font-size:.95rem;">
   </div>
   <p class="tip">Ajuste y balanceo 100% automáticos en ONDAS. Puedes dejar el micro del PC y varios móviles activos a la vez.</p>
 <script>
