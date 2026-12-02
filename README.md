@@ -30,6 +30,7 @@ ONDAS v3 separa la escucha en **3 niveles** para evitar activaciones accidentale
    - Di **`borrar eso`** o **`borrar esto`** en cualquier momento para borrar solo la última palabra en vivo sin salir de la escritura.
    - Di **`saltar línea`** (`salto de línea`, `nueva línea`, `punto y aparte`) para meter un salto de línea (`Shift+Enter`) sin enviar.
    - Di **`deletrear`** (`deletrea`, `letra por letra`) y luego las letras en español (ej. *"ge i te hache u be"* → `github`) para escribir palabras desconocidas o siglas.
+   - Di **`seleccionar todo`** (`selecciona todo`, `marcar todo`) para enviar `Ctrl+A` sin salir de la escritura.
    - Di **`enviar`** (o **`enviar esto`**) en cualquier momento para pulsar `Enter` sin teclear la palabra y seguir escribiendo.
    - Al decir **`fin`** (`fin`, `terminar`, `parar escribir`) → finaliza la escritura sin teclear `fin` y vuelve al Nivel 2 (`COMANDOS`).
 

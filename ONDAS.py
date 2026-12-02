@@ -232,6 +232,9 @@ class ConfigOndas:
         self.cmd_deletrear_en_escritura = _parsear_lista_comandos(
             cmd.get("deletrear_en_escritura", "deletrear, deletrea, letra por letra")
         )
+        self.cmd_seleccionar_en_escritura = _parsear_lista_comandos(
+            cmd.get("seleccionar_en_escritura", "seleccionar todo, selecciona todo, marcar todo")
+        )
         self.cmd_borrar = _parsear_lista_comandos(cmd.get("borrar", "borrar, borra, borrar palabra, deshacer"))
         self.cmd_borrar_en_escritura = _parsear_lista_comandos(
             cmd.get("borrar_en_escritura", "borrar eso, borrar esto, borra eso, borra esto")
@@ -1992,6 +1995,7 @@ class MotorEscuchar:
         self._ultimo_borrado_ts = 0.0
         self._ultimo_enter_ts = 0.0
         self._ultimo_salto_ts = 0.0
+        self._ultimo_sel_ts = 0.0
 
         self._stream = None
         self._cola_audio = queue.Queue(maxsize=200)
@@ -2113,6 +2117,16 @@ class MotorEscuchar:
                 return 0
             self._ultimo_salto_ts = ahora
         escribir_texto_unicode("\n")
+        return 1
+
+    def seleccionar_todo_seguro(self):
+        """Envia Ctrl+A con antirebote para seleccionar todo el texto de la caja actual."""
+        ahora = time.time()
+        with self._lock_directo:
+            if (ahora - self._ultimo_sel_ts) < 0.85:
+                return 0
+            self._ultimo_sel_ts = ahora
+        enviar_atajo_ctrl(0x41)
         return 1
 
     def alternar_comandos_voz(self):
@@ -2828,6 +2842,31 @@ class MotorEscuchar:
                     pitar_async([(920, 40), (1180, 45)])
                     continue
 
+                # Comando en vivo dentro de ESCRIBIR: 'seleccionar todo' envia Ctrl+A sin salir
+                cmd_sel_vivo = None
+                if norm_c and not self.modo_deletreo:
+                    if es_final_c:
+                        cmd_sel_vivo = _coincide_comando(norm_c, CFG.cmd_seleccionar_en_escritura)
+                    else:
+                        for fr in CFG.cmd_seleccionar_en_escritura:
+                            if norm_c == fr or norm_c.endswith(" " + fr):
+                                cmd_sel_vivo = fr
+                                break
+
+                if cmd_sel_vivo and (ahora - ultimo_cmd_ts) > 0.7:
+                    ultimo_cmd_ts = ahora
+                    silenciar_hasta = ahora + 0.25
+                    self._consumir_directo()
+                    self._bloques_continuo = []
+                    tiempo_voz_trozo = 0.0
+                    tiempo_silencio = 0.0
+                    rec_cierre.Reset()
+                    if self.seleccionar_todo_seguro():
+                        self.ultimo_comando_log = f"seleccionar todo ('{cmd_sel_vivo}')"
+                        registrar("COMANDO", f"Seleccionar todo Ctrl+A en vivo ('{cmd_sel_vivo}')")
+                        pitar_async([(820, 45)])
+                    continue
+
                 cmd_fin = None
                 if es_final_c:
                     cmd_fin = _coincide_comando(norm_c, CFG.cmd_cerrar_micro)
@@ -3318,6 +3357,17 @@ class MotorEscuchar:
                         pitar_async([(740, 45)])
                     return
 
+                # Respaldo de 'seleccionar todo' en directo (Ctrl+A sin teclear el comando)
+                cmd_sel_d = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_seleccionar_en_escritura)
+                if cmd_sel_d and self.dictado_continuo:
+                    self._consumir_directo()
+                    with self._lock:
+                        self._bloques_continuo = []
+                    if self.seleccionar_todo_seguro():
+                        registrar("COMANDO", f"Seleccionar todo Ctrl+A en directo ('{cmd_sel_d}')")
+                        pitar_async([(820, 45)])
+                    return
+
                 # Respaldo de cierre por voz detectado en directo
                 cmd_cierre = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_cerrar_micro)
                 if cmd_cierre and self.dictado_continuo:
@@ -3356,7 +3406,7 @@ class MotorEscuchar:
                         limite = garantizado
                     # Si la ultima palabra terminada puede ser el inicio de un comando de 2 palabras
                     # ('borra eso', 'saltar linea', 'enviar esto'), esperamos 1 palabra mas para no teclearla
-                    prefijos_cmd = {"borra", "borrar", "saltar", "salta", "salto", "sato", "sorta", "santa", "nueva", "enviar", "envia"}
+                    prefijos_cmd = {"borra", "borrar", "saltar", "salta", "salto", "sato", "sorta", "santa", "nueva", "enviar", "envia", "seleccionar", "selecciona", "marcar"}
                     while limite > em and limite == len(pals) - 1 and _normalizar_cmd(pals[limite - 1]) in prefijos_cmd:
                         limite -= 1
                     if limite > em:
@@ -3415,6 +3465,13 @@ class MotorEscuchar:
                 if cmd_salto_f:
                     pulsar_salto = True
                     texto, _ = _quitar_comando_final(texto, [], CFG.cmd_salto_en_escritura)
+
+                cmd_sel_f = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_seleccionar_en_escritura)
+                if cmd_sel_f:
+                    if self.seleccionar_todo_seguro():
+                        registrar("COMANDO", f"Seleccionar todo Ctrl+A al cerrar bloque ('{cmd_sel_f}')")
+                        pitar_async([(820, 45)])
+                    return
 
                 if limpiar_cierre:
                     cmd_cierre = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_cerrar_micro)
