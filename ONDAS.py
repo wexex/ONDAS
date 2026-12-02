@@ -17,13 +17,16 @@ import ctypes.wintypes as wt
 import json
 import math
 import os
+import queue
 import re
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import wave
+import winsound
 from pathlib import Path
 
 # Silenciar mensaje de bienvenida de pygame antes de importarlo
@@ -43,6 +46,11 @@ try:
 except Exception:
     WhisperModel = None
 
+try:
+    import onnx_asr
+except Exception:
+    onnx_asr = None
+
 
 # =============================================================================
 # Lectura y guardado de config.conf
@@ -52,10 +60,53 @@ BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.conf"
 MODELO_VOSK_DIR = BASE_DIR / "modelo_vosk"
 MODELO_WHISPER_DIR = BASE_DIR / "modelo_whisper"
+MODELO_WHISPER_BASE_DIR = BASE_DIR / "modelo_whisper_base"
+MODELO_ES_DIR = BASE_DIR / "modelo_es"
+MODELO_PARAKEET_DIR = BASE_DIR / "modelo_parakeet"
 MODELO_SONIDOS_DIR = BASE_DIR / "modelo_sonidos"
 REGISTROS_DIR = BASE_DIR / "REGISTROS"
 CACHE_VOSK_DIR = Path.home() / ".cache" / "vosk"
 CACHE_HF_DIR = Path.home() / ".cache" / "huggingface" / "hub"
+
+
+def _normalizar_cmd(texto):
+    """Pasa a minusculas, quita tildes y signos para comparar comandos de voz."""
+    t = unicodedata.normalize("NFD", str(texto).lower())
+    t = "".join(c for c in t if unicodedata.category(c) != "Mn")
+    t = re.sub(r"[^a-z0-9\s]", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _parsear_lista_comandos(texto):
+    lista = []
+    for item in str(texto).split(","):
+        norm = _normalizar_cmd(item)
+        if norm and norm not in lista:
+            lista.append(norm)
+    return tuple(lista)
+
+
+def _frase_para_vosk(frase):
+    """Restaura tildes espanolas clave para el vocabulario de gramatica de Vosk."""
+    t = re.sub(r"[^a-záéíóúüñ0-9\s]", " ", str(frase).lower())
+    t = re.sub(r"\s+", " ", t).strip()
+    reemplazos = {
+        "microfono": "micrófono",
+        "callate": "cállate",
+    }
+    pals = [reemplazos.get(p, p) for p in t.split()]
+    return " ".join(pals)
+
+
+def _crear_vocab_vosk(listas_comandos):
+    vocab = set()
+    for lista in listas_comandos:
+        for frase in lista:
+            f_vosk = _frase_para_vosk(frase)
+            if f_vosk:
+                vocab.add(f_vosk)
+    vocab.add("[unk]")
+    return sorted(vocab)
 
 
 def _parsear_rgba(texto, defecto):
@@ -115,6 +166,9 @@ class ConfigOndas:
 
         self.escuchar_habilitado = self.parser.getboolean("escuchar", "habilitado", fallback=True)
         self.motor_stt = e.get("motor_stt", "auto").strip().lower()
+        self.modelo_whisper = e.get("modelo_whisper", "base").strip().lower()
+        self.modo_rapido = self.parser.getboolean("escuchar", "modo_rapido", fallback=True)
+        self.vocabulario = e.get("vocabulario", "").strip()
         self.frecuencia_muestreo = self.parser.getint("escuchar", "frecuencia_muestreo", fallback=16000)
         self.ganancia_auto_max = self.parser.getfloat("escuchar", "ganancia_auto_max", fallback=80.0)
         self.filtros_auto = self.parser.getboolean("escuchar", "filtros_auto", fallback=True)
@@ -142,10 +196,32 @@ class ConfigOndas:
         }
         self.colores_escuchar = {
             "listo": (_parsear_rgba(c.get("escuchar_listo", ""), (14, 165, 233, 255)), blanco),
+            "guardia": (_parsear_rgba(c.get("escuchar_guardia", ""), (139, 92, 246, 255)), blanco),
             "grabando": (_parsear_rgba(c.get("escuchar_grabando", ""), (239, 68, 68, 255)), blanco),
             "procesando": (_parsear_rgba(c.get("escuchar_procesando", ""), (234, 179, 8, 255)), oscuro),
             "desactivado": (_parsear_rgba(c.get("escuchar_desactivado", ""), (75, 85, 99, 230)), gris_claro),
         }
+
+        cmd = self.parser["comandos"] if "comandos" in self.parser else {}
+        self.comandos_voz = self.parser.getboolean("comandos", "activo", fallback=True)
+        self.silencio_imprimir_s = max(0.6, self.parser.getfloat("comandos", "silencio_imprimir_s", fallback=0.75))
+        self.auto_pegar_dictado = self.parser.getboolean("comandos", "auto_pegar_dictado", fallback=True)
+        self.escritura_directo = self.parser.getboolean("comandos", "escritura_directo", fallback=True)
+        self.sonido_confirmacion = self.parser.getboolean("comandos", "sonido_confirmacion", fallback=True)
+        self.cmd_abrir_micro = _parsear_lista_comandos(
+            cmd.get("abrir_micro", "escuchar, escucha, abrir micro, abre micro, abrir microfono, abre microfono, empezar a escuchar")
+        )
+        self.cmd_cerrar_micro = _parsear_lista_comandos(
+            cmd.get(
+                "cerrar_micro",
+                "parar micro, para micro, parar microfono, para microfono, cerrar micro, cierra micro, "
+                "cerrar microfono, cierra microfono, quitar micro, quitar microfono, callar micro, calla micro, "
+                "para escuchar, parar escuchar, dejar de escuchar, deja de escuchar",
+            )
+        )
+        self.cmd_copiar = _parsear_lista_comandos(cmd.get("copiar", "copiar, copia"))
+        self.cmd_pegar = _parsear_lista_comandos(cmd.get("pegar", "pegar, pega"))
+        self.cmd_enter = _parsear_lista_comandos(cmd.get("enter", "enter, intro, enviar"))
 
         self.guardar_log = self.parser.getboolean("registro", "guardar_log", fallback=True)
 
@@ -156,16 +232,26 @@ class ConfigOndas:
         escuchar_habilitado,
         escuchar_ignorar_silencio=True,
         escuchar_filtros_auto=True,
+        comandos_voz=True,
+        auto_pegar_dictado=True,
+        modo_rapido=True,
+        escritura_directo=True,
     ):
         if "hablar" not in self.parser:
             self.parser["hablar"] = {}
         if "escuchar" not in self.parser:
             self.parser["escuchar"] = {}
+        if "comandos" not in self.parser:
+            self.parser["comandos"] = {}
         self.parser["hablar"]["habilitado"] = "true" if hablar_habilitado else "false"
         self.parser["hablar"]["volumen_pct"] = str(int(hablar_volumen))
         self.parser["escuchar"]["habilitado"] = "true" if escuchar_habilitado else "false"
         self.parser["escuchar"]["ignorar_silencio"] = "true" if escuchar_ignorar_silencio else "false"
         self.parser["escuchar"]["filtros_auto"] = "true" if escuchar_filtros_auto else "false"
+        self.parser["escuchar"]["modo_rapido"] = "true" if modo_rapido else "false"
+        self.parser["comandos"]["activo"] = "true" if comandos_voz else "false"
+        self.parser["comandos"]["auto_pegar_dictado"] = "true" if auto_pegar_dictado else "false"
+        self.parser["comandos"]["escritura_directo"] = "true" if escritura_directo else "false"
         try:
             with open(self.ruta, "w", encoding="utf-8") as fh:
                 self.parser.write(fh)
@@ -244,7 +330,20 @@ CMD_TOGGLE_HABLAR = 2001
 CMD_TOGGLE_ESCUCHAR = 2002
 CMD_TOGGLE_IGNORAR_SILENCIO = 2004
 CMD_TOGGLE_FILTROS_AUTO = 2005
+CMD_TOGGLE_COMANDOS_VOZ = 2006
+CMD_TOGGLE_AUTO_PEGAR = 2007
+CMD_TOGGLE_MODO_RAPIDO = 2008
+CMD_TOGGLE_DIRECTO = 2009
 CMD_CERRAR_AMBOS = 2099
+
+VK_SHIFT = 0x10
+VK_CONTROL = 0x11
+VK_RETURN = 0x0D
+VK_C = 0x43
+VK_V = 0x56
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+INPUT_KEYBOARD = 1
 
 
 # =============================================================================
@@ -341,10 +440,141 @@ user32.TranslateMessage.argtypes = [ctypes.POINTER(wt.MSG)]
 user32.TranslateMessage.restype = wt.BOOL
 user32.DispatchMessageW.argtypes = [ctypes.POINTER(wt.MSG)]
 user32.DispatchMessageW.restype = LRESULT
+user32.keybd_event.argtypes = [wt.BYTE, wt.BYTE, wt.DWORD, ctypes.c_size_t]
+user32.keybd_event.restype = None
 shell32.Shell_NotifyIconW.argtypes = [wt.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
 shell32.Shell_NotifyIconW.restype = wt.BOOL
 kernel32.GetModuleHandleW.argtypes = [wt.LPCWSTR]
 kernel32.GetModuleHandleW.restype = wt.HMODULE
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wt.LONG),
+        ("dy", wt.LONG),
+        ("mouseData", wt.DWORD),
+        ("dwFlags", wt.DWORD),
+        ("time", wt.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wt.WORD),
+        ("wScan", wt.WORD),
+        ("dwFlags", wt.DWORD),
+        ("time", wt.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", wt.DWORD),
+        ("wParamL", wt.WORD),
+        ("wParamH", wt.WORD),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [
+        ("mi", MOUSEINPUT),
+        ("ki", KEYBDINPUT),
+        ("hi", HARDWAREINPUT),
+    ]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [
+        ("type", wt.DWORD),
+        ("union", _INPUT_UNION),
+    ]
+
+
+user32.SendInput.argtypes = [wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+user32.SendInput.restype = wt.UINT
+
+
+def enviar_tecla(vk_tecla):
+    """Pulsa y suelta una tecla virtual de Windows (ej. VK_RETURN para Enter)."""
+    try:
+        user32.keybd_event(vk_tecla, 0, 0, 0)
+        time.sleep(0.03)
+        user32.keybd_event(vk_tecla, 0, KEYEVENTF_KEYUP, 0)
+    except Exception as e:
+        registrar("ERROR", f"No se pudo enviar tecla 0x{vk_tecla:02X}: {e}")
+
+
+def enviar_atajo_ctrl(vk_tecla):
+    """Envia Ctrl+<tecla> a la ventana activa de Windows (ej. Ctrl+C o Ctrl+V)."""
+    try:
+        user32.keybd_event(VK_CONTROL, 0, 0, 0)
+        time.sleep(0.02)
+        user32.keybd_event(vk_tecla, 0, 0, 0)
+        time.sleep(0.03)
+        user32.keybd_event(vk_tecla, 0, KEYEVENTF_KEYUP, 0)
+        time.sleep(0.02)
+        user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+    except Exception as e:
+        registrar("ERROR", f"No se pudo enviar Ctrl+0x{vk_tecla:02X}: {e}")
+
+
+def escribir_texto_unicode(texto):
+    """Escribe texto directo donde esta el cursor via SendInput Unicode, SIN tocar el portapapeles."""
+    if not texto:
+        return
+    try:
+        eventos = []
+        for ch in texto:
+            if ch == "\r":
+                continue
+            if ch == "\n":
+                # Shift+Enter: salto de linea real sin enviar el mensaje en chats
+                sh_down = INPUT(type=INPUT_KEYBOARD)
+                sh_down.union.ki = KEYBDINPUT(wVk=VK_SHIFT, wScan=0, dwFlags=0, time=0, dwExtraInfo=0)
+                ev_down = INPUT(type=INPUT_KEYBOARD)
+                ev_down.union.ki = KEYBDINPUT(wVk=VK_RETURN, wScan=0, dwFlags=0, time=0, dwExtraInfo=0)
+                ev_up = INPUT(type=INPUT_KEYBOARD)
+                ev_up.union.ki = KEYBDINPUT(wVk=VK_RETURN, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)
+                sh_up = INPUT(type=INPUT_KEYBOARD)
+                sh_up.union.ki = KEYBDINPUT(wVk=VK_SHIFT, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)
+                eventos.extend((sh_down, ev_down, ev_up, sh_up))
+            else:
+                code = ord(ch)
+                if code <= 0xFFFF:
+                    ev_down = INPUT(type=INPUT_KEYBOARD)
+                    ev_down.union.ki = KEYBDINPUT(wVk=0, wScan=code, dwFlags=KEYEVENTF_UNICODE, time=0, dwExtraInfo=0)
+                    ev_up = INPUT(type=INPUT_KEYBOARD)
+                    ev_up.union.ki = KEYBDINPUT(wVk=0, wScan=code, dwFlags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)
+                    eventos.append(ev_down)
+                    eventos.append(ev_up)
+
+        # Enviar en lotes de 64 eventos para maxima fluidez
+        tam_lote = 64
+        for i in range(0, len(eventos), tam_lote):
+            lote = eventos[i:i + tam_lote]
+            arr = (INPUT * len(lote))(*lote)
+            user32.SendInput(len(lote), arr, ctypes.sizeof(INPUT))
+            if i + tam_lote < len(eventos):
+                time.sleep(0.005)
+    except Exception as e:
+        registrar("ERROR", f"No se pudo escribir texto por teclado: {e}")
+
+
+def pitar_async(tonos):
+    """Reproduce una breve confirmacion sonora sin bloquear el hilo actual."""
+    if not CFG.sonido_confirmacion:
+        return
+
+    def _run():
+        for freq, dur in tonos:
+            try:
+                winsound.Beep(int(freq), int(dur))
+            except Exception:
+                pass
+
+    threading.Thread(target=_run, daemon=True).start()
 
 
 # =============================================================================
@@ -402,6 +632,9 @@ class GestorIconos:
         if estado == "grabando":
             # Punto indicador de grabacion activa
             d.ellipse((44, 10, 56, 22), fill=(255, 255, 255, 255))
+        elif estado == "guardia":
+            # Punto verde sutil indicando oido continuo de comandos activo
+            d.ellipse((44, 10, 56, 22), fill=(74, 222, 128, 255))
         elif estado == "desactivado":
             d.line((15, 49, 49, 15), fill=(239, 68, 68, 255), width=6)
 
@@ -417,7 +650,7 @@ class GestorIconos:
     def _crear_todos(self):
         for est in ("listo", "activo", "desactivado"):
             self._guardar_y_cargar(f"hablar_{est}", self._dibujar_hablar(est))
-        for est in ("listo", "grabando", "procesando", "desactivado"):
+        for est in ("listo", "guardia", "grabando", "procesando", "desactivado"):
             self._guardar_y_cargar(f"escuchar_{est}", self._dibujar_escuchar(est))
 
     def obtener(self, clave):
@@ -552,9 +785,11 @@ class AnalizadorVoz:
         p10 = 20.0 * math.log10(max(float(np.percentile(rms_voz, 10)), 1e-6))
         dinamica_db = max(0.0, p90 - p10)
 
-        if vol_db < -34:
+        if vol_db < -40:
             nivel_vol = "susurro"
-        elif vol_db < -26:
+        elif vol_db < -31.5:
+            nivel_vol = "voz_baja"
+        elif vol_db < -25:
             nivel_vol = "suave"
         elif vol_db < -17:
             nivel_vol = "normal"
@@ -667,7 +902,7 @@ class AnalizadorVoz:
         zcr_medio = float(np.mean(zcr_list)) if zcr_list else 0.0
         if nivel_vol == "susurro" or (zcr_medio > 0.16 and vol_db < -28):
             calidad = "aireada"
-        elif jitter > 0.14 or shimmer > 0.38:
+        elif jitter > 0.24 and shimmer > 0.45:
             calidad = "vibrante"
         elif ratio_alta > 0.55 and vol_db > -18:
             calidad = "tensa"
@@ -733,16 +968,38 @@ class AnalizadorVoz:
 
         return f"*{base}{matiz}*"
 
-    def _alargar_palabra(self, palabra, dur_s, sens):
-        """Alarga la vocal principal si la palabra fue estirada notablemente en el tiempo."""
+    def _duracion_voz_palabra(self, audio, t_ini, t_fin):
+        """Mide los segundos reales con energia vocal dentro de [t_ini, t_fin] (ignora silencios de Whisper)."""
+        if audio is None or len(audio) == 0:
+            return max(0.05, t_fin - t_ini)
+        i0 = max(0, int(t_ini * self.sr))
+        i1 = min(len(audio), int(t_fin * self.sr))
+        tramo = audio[i0:i1]
+        if len(tramo) < 160:
+            return max(0.05, t_fin - t_ini)
+
+        paso = int(self.sr * 0.02)  # 20 ms
+        rms_v = []
+        for pos in range(0, len(tramo) - paso + 1, paso):
+            seg = tramo[pos:pos + paso]
+            rms_v.append(float(np.sqrt(np.mean(seg * seg) + 1e-12)))
+        if not rms_v:
+            return max(0.05, t_fin - t_ini)
+        pico = max(rms_v)
+        umbral = max(0.012, pico * 0.35)
+        activos = sum(1 for r in rms_v if r >= umbral)
+        return max(0.05, activos * 0.02)
+
+    def _alargar_palabra(self, palabra, dur_voz_s, sens):
+        """Alarga la vocal principal solo si la palabra fue estirada de verdad."""
         if len(palabra) < 2:
             return palabra
-        umbral_dur = max(0.48, len(palabra) * 0.135) / sens
-        if dur_s < umbral_dur:
+        umbral_dur = max(0.56, len(palabra) * 0.175) / sens
+        if dur_voz_s < umbral_dur:
             return palabra
 
-        ratio = dur_s / max(umbral_dur, 0.05)
-        extras = 2 if ratio < 1.5 else 3
+        ratio = dur_voz_s / max(umbral_dur, 0.05)
+        extras = 2 if ratio < 1.55 else 3
         vocales = "aeiouáéíóúüAEIOUÁÉÍÓÚÜ"
         # Buscar la vocal mas natural para alargar (tildada, o ultima/penultima vocal)
         idx_obj = -1
@@ -840,10 +1097,13 @@ class AnalizadorVoz:
         es_fuerte = (vol_db >= umbral_alto) or (pico_db >= -2.0 and vol_db >= -20.0)
         es_muy_fuerte = vol_db >= -10.5
 
-        if es_susurro or vol_db < -34.0:
+        if es_susurro or vol_db < -40.0:
             # Limpiar parentesis individuales internos para evitar ((palabra...)...)
             txt_sus = re.sub(r"\(([^()]+?)\.\.\.\)", r"\1", txt)
             res = f"*susurra* ({txt_sus.lower()}...)"
+        elif vol_db < -31.5:
+            txt_baja = re.sub(r"\(([^()]+?)\.\.\.\)", r"\1", txt)
+            res = f"*voz baja* ({txt_baja.lower()}...)"
         elif es_pregunta and es_fuerte:
             res = f"¡¿{txt}?!"
         elif es_pregunta:
@@ -913,11 +1173,12 @@ class AnalizadorVoz:
                 if not pal:
                     continue
                 v_db, p_db, _ = self._medir_tramo(audio, t0, t1)
+                dur_voz = self._duracion_voz_palabra(audio, t0, t1)
                 medidas.append({
                     "word": pal,
                     "start": t0,
                     "end": t1,
-                    "dur": max(0.05, t1 - t0),
+                    "dur": dur_voz,
                     "vol_db": v_db,
                     "pico_db": p_db,
                 })
@@ -928,11 +1189,20 @@ class AnalizadorVoz:
                 umbral_enfasis_rel = 4.2 / sens
                 umbral_baja_rel = 5.5 / sens
 
-                # Eventos sonoros relevantes con timestamp (excluyendo voz y ruido de fondo)
-                umbral_ev_voz = max(18.0, 28.0 / sens)
+                # Eventos sonoros relevantes con timestamp:
+                # sensibles para sonidos humanos expresivos (risa, tos, suspiro...) y estrictos para el resto
+                sonidos_humanos_clave = {
+                    "Risa", "Risita", "Risa burlona", "Carcajada", "Risita suave",
+                    "Tos", "Carraspeo", "Estornudo", "Suspiro", "Hipo", "Bostezo",
+                    "Aplauso", "Aplausos", "Chasquido de dedos", "Silbido", "Llanto",
+                }
+                umbral_hum = max(18.0, 26.0 / sens)
+                umbral_otros = max(45.0, 58.0 / sens)
                 eventos_voz = [
                     (t_s, n, p) for t_s, n, p in (eventos_ts or [])
-                    if n not in ("Voz", "Silencio") and n not in ruidos_fondo and p >= umbral_ev_voz
+                    if n not in ("Voz", "Silencio")
+                    and n not in ruidos_fondo
+                    and p >= (umbral_hum if n in sonidos_humanos_clave else umbral_otros)
                 ]
                 eventos_usados = set()
 
@@ -971,12 +1241,10 @@ class AnalizadorVoz:
                     for i_w, m in enumerate(grupo):
                         pal = self._alargar_palabra(m["word"], m["dur"], sens)
 
-                        # Enfasis o bajada de voz por palabra individual (solo si hay varias palabras)
-                        if len(medidas) >= 2:
+                        # Enfasis por palabra individual (solo palabras con peso, sin ensuciar articulos)
+                        if len(medidas) >= 2 and len(pal) >= 4:
                             if (m["vol_db"] - vol_mediana) >= umbral_enfasis_rel and m["pico_db"] > -12.0:
                                 pal = pal.upper()
-                            elif (vol_mediana - m["vol_db"]) >= umbral_baja_rel and m["vol_db"] < -30.0:
-                                pal = f"({pal.lower()}...)"
 
                         if i_w > 0:
                             gap_w = m["start"] - grupo[i_w - 1]["end"]
@@ -1003,7 +1271,7 @@ class AnalizadorVoz:
                         st_c,
                         vol_mediana,
                         cal_c,
-                        es_susurro_global and v_c < -30.0,
+                        es_susurro_global and v_c < -38.0,
                         pausa_despues,
                         sens,
                     )
@@ -1018,7 +1286,18 @@ class AnalizadorVoz:
                 # Eventos sonoros ocurridos al final (despues de la ultima palabra)
                 partes_finales.extend(_eventos_en_rango(medidas[-1]["end"], 1e9))
 
-                return " ".join(p for p in partes_finales if p).strip()
+                # Evitar repetir la misma accion de rol consecutivamente (*corre el agua* *corre el agua*)
+                limpias = []
+                for p in partes_finales:
+                    if not p:
+                        continue
+                    if limpias and p.startswith("*") and p.endswith("*") and limpias[-1] == p:
+                        continue
+                    limpias.append(p)
+                salida_txt = " ".join(limpias).strip()
+                if salida_txt and salida_txt[-1] not in ".?!…)*":
+                    salida_txt += "."
+                return salida_txt
 
         # Fallback (si no hubo timestamps de palabras)
         primera = texto_limpio[0].upper() + texto_limpio[1:]
@@ -1034,6 +1313,8 @@ class AnalizadorVoz:
                 resultado = f"¿{primera}?"
             elif exp == "susurro" or vol == "susurro":
                 resultado = f"*susurra* ({texto_limpio.lower()}...)"
+            elif vol == "voz_baja":
+                resultado = f"*voz baja* ({texto_limpio.lower()}...)"
             elif exp == "enfasis" or vol == "alto":
                 resultado = f"¡{primera.upper()}!" if datos.get("pico_db", -10.0) > -2.0 else f"¡{primera}!"
             elif exp == "entusiasmo" or ritmo == "acelerado":
@@ -1069,9 +1350,14 @@ class AnalizadorVoz:
         )
         if texto_rol:
             if CFG.mostrar_duracion:
-                dur = duracion_s if duracion_s is not None else (datos.get("duracion_s") if datos else None)
+                if palabras_ts and len(palabras_ts) >= 1:
+                    t_ini = float(palabras_ts[0].get("start", 0.0))
+                    t_fin = float(palabras_ts[-1].get("end", t_ini))
+                    dur = max(0.5, t_fin - t_ini)
+                else:
+                    dur = duracion_s if duracion_s is not None else (datos.get("duracion_s") if datos else None)
                 if dur is not None and dur > 0:
-                    texto_rol = f"{texto_rol} {max(1, int(round(dur)))}s"
+                    texto_rol = f"{texto_rol} ({max(1, int(round(dur)))}s)"
             lineas.append(texto_rol)
 
         return "\n".join(lineas)
@@ -1297,25 +1583,86 @@ def aplicar_filtros_auto(audio_f32, sr):
 
 
 # =============================================================================
-# Motor ESCUCHAR (microfono + Vosk + AnalizadorVoz)
+# Motor ESCUCHAR (microfono + comandos de voz + dictado continuo + Whisper/Vosk)
 # =============================================================================
 
-class MotorEscuchar:
-    """Graba del microfono hasta recibir parada, transcribe y analiza la voz."""
+def _coincide_comando(texto_norm, frases):
+    """Comprueba si alguna frase de comando aparece con limites de palabra."""
+    if not texto_norm:
+        return None
+    for frase in sorted(frases, key=len, reverse=True):
+        if re.search(rf"(?:^|\s){re.escape(frase)}(?:$|\s)", texto_norm):
+            return frase
+    return None
 
-    def __init__(self, al_cambiar_estado):
+
+def _limpiar_palabras_directo(texto):
+    """Convierte a minusculas limpias sin puntuacion artificial para escritura en directo."""
+    if not texto:
+        return []
+    palabras = []
+    for p in str(texto).split():
+        limpia = re.sub(r"[.,;:¡!¿?\"'()\[\]…]+", "", p).strip().lower()
+        if limpia:
+            palabras.append(limpia)
+    return palabras
+
+
+def _quitar_comando_final(texto, palabras_ts, frases_cierre):
+    """Elimina del final de un dictado la frase de cierre si se colo en la transcripcion."""
+    if not texto:
+        return texto, palabras_ts
+    norm = _normalizar_cmd(texto)
+    for frase in sorted(frases_cierre, key=len, reverse=True):
+        if norm == frase:
+            return "", []
+        if norm.endswith(" " + frase):
+            n_quitar = len(frase.split())
+            pals_orig = texto.split()
+            nuevo_txt = " ".join(pals_orig[:-n_quitar]).strip() if len(pals_orig) > n_quitar else ""
+            nuevo_ts = palabras_ts[:-n_quitar] if palabras_ts and len(palabras_ts) > n_quitar else []
+            return nuevo_txt, nuevo_ts
+    return texto, palabras_ts
+
+
+class MotorEscuchar:
+    """Gestiona oido continuo de comandos (Vosk), dictado por silencios y grabacion manual."""
+
+    def __init__(self, al_cambiar_estado, motor_hablar=None):
         self.al_cambiar_estado = al_cambiar_estado
+        self.motor_hablar = motor_hablar
         self.habilitado = CFG.escuchar_habilitado
         self.grabando = False
+        self.dictado_continuo = False
         self.procesando = False
         self.ignorar_silencio = CFG.ignorar_silencio
         self.filtros_auto = CFG.filtros_auto
+        self.comandos_voz = CFG.comandos_voz
+        self.auto_pegar_dictado = CFG.auto_pegar_dictado
+        self.modo_rapido = CFG.modo_rapido
+        self.escritura_directo = CFG.escritura_directo
+
         self._stream = None
-        self._bloques = []
+        self._cola_audio = queue.Queue(maxsize=200)
+        self._bloques_manual = []
+        self._bloques_continuo = []
         self._modelo = None
         self._modelo_whisper = None
+        self._modelo_es = None
+        self._modelo_es_ts = None
+        self._modelo_parakeet = None
+        self._modelo_parakeet_ts = None
         self._lock = threading.Lock()
         self._lock_modelo = threading.Lock()
+        self._lock_proceso = threading.Lock()
+        self._lock_directo = threading.Lock()
+        self._directo_gen = 0
+        self._directo_prev_pals = []
+        self._directo_emitidas = 0
+        self._directo_ocupado = False
+        self._ultimo_directo_ts = 0.0
+        self._evento_detener_hilo = threading.Event()
+        self._hilo_guardia = None
         self._analizador = AnalizadorVoz(FRECUENCIA_MUESTREO)
         self._sonidos = ClasificadorSonidos()
         vosk.SetLogLevel(-1)
@@ -1330,15 +1677,80 @@ class MotorEscuchar:
             self.filtros_auto = not self.filtros_auto
         self.al_cambiar_estado()
 
+    def alternar_auto_pegar(self):
+        with self._lock:
+            self.auto_pegar_dictado = not self.auto_pegar_dictado
+        self.al_cambiar_estado()
+
+    def alternar_modo_rapido(self):
+        with self._lock:
+            self.modo_rapido = not self.modo_rapido
+        self._consumir_directo()
+        self.al_cambiar_estado()
+
+    def alternar_escritura_directo(self):
+        with self._lock:
+            self.escritura_directo = not self.escritura_directo
+        self._consumir_directo()
+        self.al_cambiar_estado()
+
+    def _directo_activo(self):
+        motor_ok = (self._modelo_es is not None) or (
+            CFG.motor_stt == "parakeet" and self._modelo_parakeet is not None
+        )
+        return bool(
+            self.dictado_continuo
+            and self.auto_pegar_dictado
+            and self.modo_rapido
+            and self.escritura_directo
+            and motor_ok
+        )
+
+    def _consumir_directo(self):
+        """Reinicia el estado de escritura en directo de forma atomica y devuelve palabras ya emitidas."""
+        with self._lock_directo:
+            emitidas = self._directo_emitidas
+            self._directo_gen += 1
+            self._directo_prev_pals = []
+            self._directo_emitidas = 0
+            self._directo_ocupado = False
+            self._ultimo_directo_ts = 0.0
+            return emitidas
+
+    def alternar_comandos_voz(self):
+        with self._lock:
+            self.comandos_voz = not self.comandos_voz
+            if not self.comandos_voz:
+                if self.dictado_continuo:
+                    self.dictado_continuo = False
+                    self.grabando = False
+                    self._bloques_continuo = []
+                if not self.grabando:
+                    self._cerrar_stream()
+            else:
+                if self.habilitado:
+                    self._asegurar_stream_y_hilo()
+        self.al_cambiar_estado()
+
     def precargar_modelo_async(self):
         threading.Thread(target=self._precargar_silencioso, daemon=True).start()
 
     def _precargar_silencioso(self):
-        if CFG.motor_stt in ("auto", "whisper"):
+        es_ok = False
+        if CFG.motor_stt in ("auto", "es", "fastconformer_es"):
             try:
-                if self._buscar_modelo_whisper_local() is not None:
-                    self._sonidos.cargar()
-                    return
+                es_ok = self._buscar_modelo_es_local() is not None
+            except Exception:
+                pass
+        parakeet_ok = False
+        if not es_ok and CFG.motor_stt == "parakeet":
+            try:
+                parakeet_ok = self._buscar_modelo_parakeet_local() is not None
+            except Exception:
+                pass
+        if not es_ok and not parakeet_ok and CFG.motor_stt in ("auto", "es", "fastconformer_es", "whisper"):
+            try:
+                self._buscar_modelo_whisper_local()
             except Exception:
                 pass
         try:
@@ -1349,6 +1761,174 @@ class MotorEscuchar:
             self._sonidos.cargar()
         except Exception:
             pass
+        # Arrancar oido continuo de comandos una vez precargados los modelos
+        with self._lock:
+            if self.habilitado and self.comandos_voz:
+                self._asegurar_stream_y_hilo()
+        self.al_cambiar_estado()
+
+    def _buscar_modelo_es_local(self):
+        """Carga el modelo NVIDIA FastConformer CTC 100% solo espanol (int8, 0 VRAM)."""
+        if onnx_asr is None:
+            return None
+        with self._lock_modelo:
+            if self._modelo_es is not None:
+                return self._modelo_es
+
+            candidatos = []
+            if MODELO_ES_DIR.is_dir():
+                if any(MODELO_ES_DIR.glob("model*.onnx")):
+                    candidatos.append(MODELO_ES_DIR)
+                else:
+                    for sub in sorted(MODELO_ES_DIR.iterdir()):
+                        if sub.is_dir() and any(sub.glob("model*.onnx")):
+                            candidatos.append(sub)
+
+            if not candidatos:
+                return None
+
+            ruta_es = candidatos[0]
+            quant = "int8" if any(ruta_es.glob("*int8*.onnx")) else None
+            self._modelo_es = onnx_asr.load_model(
+                "nemo-conformer-ctc",
+                path=ruta_es,
+                quantization=quant,
+                providers=["CPUExecutionProvider"],
+            )
+            self._modelo_es_ts = self._modelo_es.with_timestamps()
+            registrar("SISTEMA", f"Modelo FastConformer ES ({quant or 'fp32'}) solo espanol cargado: {ruta_es}")
+            return self._modelo_es
+
+    def _transcribir_onnx_con_ts(self, modelo, modelo_ts, audio_f32, rapido=False):
+        onda = np.asarray(audio_f32, dtype=np.float32).flatten()
+        if rapido:
+            res = modelo.recognize(onda, sample_rate=FRECUENCIA_MUESTREO)
+            return str(res or "").strip(), []
+
+        res = modelo_ts.recognize(onda, sample_rate=FRECUENCIA_MUESTREO)
+        texto = str(getattr(res, "text", "") or "").strip()
+        tokens = list(getattr(res, "tokens", []) or [])
+        ts = list(getattr(res, "timestamps", []) or [])
+        palabras_ts = []
+        if tokens and len(tokens) == len(ts):
+            dur_audio = len(onda) / float(FRECUENCIA_MUESTREO)
+            pal_act = ""
+            t_ini = 0.0
+            t_ult = 0.0
+            for tok, t_val in zip(tokens, ts):
+                t_f = float(t_val)
+                empieza_nueva = tok.startswith(" ") or tok.startswith("▁")
+                trozo = tok.lstrip(" ▁")
+                if empieza_nueva and pal_act:
+                    pal_limpia = re.sub(r"^[¿¡\"'(\[]+|[.,;:!?\"')\]…]+$", "", pal_act.strip())
+                    if pal_limpia:
+                        palabras_ts.append({"word": pal_limpia, "start": t_ini, "end": max(t_ini + 0.08, t_f)})
+                    pal_act = trozo
+                    t_ini = t_f
+                else:
+                    if not pal_act:
+                        t_ini = t_f
+                    pal_act += trozo
+                t_ult = t_f
+            if pal_act:
+                pal_limpia = re.sub(r"^[¿¡\"'(\[]+|[.,;:!?\"')\]…]+$", "", pal_act.strip())
+                if pal_limpia:
+                    palabras_ts.append({"word": pal_limpia, "start": t_ini, "end": max(t_ini + 0.12, min(dur_audio, t_ult + 0.18))})
+        return texto, palabras_ts
+
+    def _transcribir_es(self, audio_f32, rapido=False):
+        modelo = self._buscar_modelo_es_local()
+        if modelo is None:
+            return None, None
+        return self._transcribir_onnx_con_ts(modelo, self._modelo_es_ts, audio_f32, rapido=rapido)
+
+    def _transcribir_directo(self, audio_f32):
+        if self._modelo_es is not None:
+            txt, _ = self._transcribir_es(audio_f32, rapido=True)
+            return "fastconformer_es", txt
+        if CFG.motor_stt == "parakeet" and self._modelo_parakeet is not None:
+            txt, _ = self._transcribir_parakeet(audio_f32, rapido=True)
+            return "parakeet", txt
+        return None, None
+
+    def _buscar_modelo_parakeet_local(self):
+        if onnx_asr is None:
+            return None
+        with self._lock_modelo:
+            if self._modelo_parakeet is not None:
+                return self._modelo_parakeet
+
+            candidatos = []
+            if MODELO_PARAKEET_DIR.is_dir():
+                if any(MODELO_PARAKEET_DIR.glob("encoder*.onnx")):
+                    candidatos.append(MODELO_PARAKEET_DIR)
+                else:
+                    for sub in sorted(MODELO_PARAKEET_DIR.iterdir()):
+                        if sub.is_dir() and any(sub.glob("encoder*.onnx")):
+                            candidatos.append(sub)
+
+            if not candidatos and CACHE_HF_DIR.is_dir():
+                for repo in sorted(CACHE_HF_DIR.glob("models--*parakeet-tdt-0.6b-v3*")):
+                    snaps = repo / "snapshots"
+                    if snaps.is_dir():
+                        for snap in sorted(snaps.iterdir()):
+                            if snap.is_dir() and any(snap.glob("encoder*.onnx")):
+                                candidatos.append(snap)
+
+            if not candidatos:
+                return None
+
+            ruta_pk = candidatos[0]
+            quant = "int8" if any(ruta_pk.glob("*int8*.onnx")) else None
+            self._modelo_parakeet = onnx_asr.load_model(
+                "nemo-parakeet-tdt-0.6b-v3",
+                path=ruta_pk,
+                quantization=quant,
+                providers=["CPUExecutionProvider"],
+            )
+            self._modelo_parakeet_ts = self._modelo_parakeet.with_timestamps()
+            registrar("SISTEMA", f"Modelo Parakeet TDT v3 ({quant or 'fp32'}) local cargado: {ruta_pk}")
+            return self._modelo_parakeet
+
+    def _transcribir_parakeet(self, audio_f32, rapido=False):
+        modelo = self._buscar_modelo_parakeet_local()
+        if modelo is None:
+            return None, None
+        onda = np.asarray(audio_f32, dtype=np.float32).flatten()
+        if rapido:
+            res = modelo.recognize(onda, sample_rate=FRECUENCIA_MUESTREO)
+            return str(res or "").strip(), []
+
+        res = self._modelo_parakeet_ts.recognize(onda, sample_rate=FRECUENCIA_MUESTREO)
+        texto = str(getattr(res, "text", "") or "").strip()
+        tokens = list(getattr(res, "tokens", []) or [])
+        ts = list(getattr(res, "timestamps", []) or [])
+        palabras_ts = []
+        if tokens and len(tokens) == len(ts):
+            dur_audio = len(onda) / float(FRECUENCIA_MUESTREO)
+            pal_act = ""
+            t_ini = 0.0
+            t_ult = 0.0
+            for idx_t, (tok, t_val) in enumerate(zip(tokens, ts)):
+                t_f = float(t_val)
+                empieza_nueva = tok.startswith(" ") or tok.startswith("▁")
+                trozo = tok.lstrip(" ▁")
+                if empieza_nueva and pal_act:
+                    pal_limpia = re.sub(r"^[¿¡\"'(\[]+|[.,;:!?\"')\]…]+$", "", pal_act.strip())
+                    if pal_limpia:
+                        palabras_ts.append({"word": pal_limpia, "start": t_ini, "end": max(t_ini + 0.08, t_f)})
+                    pal_act = trozo
+                    t_ini = t_f
+                else:
+                    if not pal_act:
+                        t_ini = t_f
+                    pal_act += trozo
+                t_ult = t_f
+            if pal_act:
+                pal_limpia = re.sub(r"^[¿¡\"'(\[]+|[.,;:!?\"')\]…]+$", "", pal_act.strip())
+                if pal_limpia:
+                    palabras_ts.append({"word": pal_limpia, "start": t_ini, "end": max(t_ini + 0.12, min(dur_audio, t_ult + 0.18))})
+        return texto, palabras_ts
 
     def _buscar_modelo_whisper_local(self):
         if WhisperModel is None:
@@ -1358,13 +1938,19 @@ class MotorEscuchar:
                 return self._modelo_whisper
 
             candidatos = []
-            if MODELO_WHISPER_DIR.is_dir():
-                if (MODELO_WHISPER_DIR / "model.bin").is_file():
-                    candidatos.append(MODELO_WHISPER_DIR)
-                else:
-                    for sub in sorted(MODELO_WHISPER_DIR.iterdir()):
-                        if sub.is_dir() and (sub / "model.bin").is_file():
-                            candidatos.append(sub)
+            rutas_busqueda = (
+                (MODELO_WHISPER_BASE_DIR, MODELO_WHISPER_DIR)
+                if CFG.modelo_whisper == "base"
+                else (MODELO_WHISPER_DIR, MODELO_WHISPER_BASE_DIR)
+            )
+            for raiz_w in rutas_busqueda:
+                if raiz_w.is_dir():
+                    if (raiz_w / "model.bin").is_file():
+                        candidatos.append(raiz_w)
+                    else:
+                        for sub in sorted(raiz_w.iterdir()):
+                            if sub.is_dir() and (sub / "model.bin").is_file():
+                                candidatos.append(sub)
 
             if not candidatos and CACHE_HF_DIR.is_dir():
                 for repo in sorted(CACHE_HF_DIR.glob("models--Systran--faster-whisper-*")):
@@ -1377,33 +1963,64 @@ class MotorEscuchar:
             if not candidatos:
                 return None
 
-            # CPU int8: 100% offline, rapido y sin tocar VRAM de la GPU
+            # CPU int8 multi-hilo: 100% offline, rapido y sin tocar VRAM de la GPU
             self._modelo_whisper = WhisperModel(
                 str(candidatos[0]),
                 device="cpu",
                 compute_type="int8",
+                cpu_threads=max(2, os.cpu_count() or 4),
                 local_files_only=True,
             )
             registrar("SISTEMA", f"Modelo faster-whisper local cargado: {candidatos[0]}")
             return self._modelo_whisper
 
-    def _transcribir_whisper(self, audio_f32):
+    def _transcribir_whisper(self, audio_f32, rapido=False):
         modelo = self._buscar_modelo_whisper_local()
         if modelo is None:
             return None, None
-        segmentos, _ = modelo.transcribe(
-            audio_f32,
-            language="es",
-            beam_size=3,
-            word_timestamps=True,
-            vad_filter=False,
+        kwargs_w = {
+            "language": "es",
+            "beam_size": 1,
+            "word_timestamps": not rapido,
+            "vad_filter": False,
+            "condition_on_previous_text": False,
+            "no_speech_threshold": 0.6,
+            "compression_ratio_threshold": 2.2,
+            "log_prob_threshold": -1.0,
+        }
+        if CFG.vocabulario:
+            kwargs_w["initial_prompt"] = CFG.vocabulario
+        segmentos, _ = modelo.transcribe(audio_f32, **kwargs_w)
+        alucinaciones = (
+            "amara.org",
+            "subtitulos realizados",
+            "subtítulos realizados",
+            "subtitulos por",
+            "subtítulos por",
+            "suscribete al canal",
+            "suscríbete al canal",
+            "gracias por ver el video",
+            "gracias por ver el vídeo",
+            "gracias por ver",
         )
+        alucinaciones_exactas = {
+            "suscribete",
+            "suscríbete",
+            "gracias",
+            "subtitulos",
+            "subtítulos",
+        }
         trozos = []
         palabras_ts = []
         for seg in segmentos:
+            if getattr(seg, "no_speech_prob", 0.0) > 0.65:
+                continue
             t_seg = (seg.text or "").strip()
-            if t_seg:
-                trozos.append(t_seg)
+            t_low = t_seg.lower()
+            t_norm = _normalizar_cmd(t_seg)
+            if not t_seg or any(a in t_low for a in alucinaciones) or t_norm in alucinaciones_exactas:
+                continue
+            trozos.append(t_seg)
             if seg.words:
                 for w in seg.words:
                     pal = re.sub(r"^[¿¡\"'(\[]+|[.,;:!?\"')\]…]+$", "", (w.word or "").strip())
@@ -1475,48 +2092,58 @@ class MotorEscuchar:
             return "grabando"
         if self.procesando:
             return "procesando"
+        if self.comandos_voz:
+            return "guardia"
         return "listo"
 
     def tooltip_actual(self):
         est = self.estado_actual()
+        if est == "grabando" and self.dictado_continuo:
+            return "ESCUCHAR — Dictado por voz activo (di 'cerrar micro' o clic para parar)"
         mensajes = {
             "listo": "ESCUCHAR — Listo (clic: empezar a escuchar)",
-            "grabando": "ESCUCHAR — Escuchando... (clic: parar y copiar)",
+            "guardia": "ESCUCHAR — Comandos de voz activos ('escuchar', 'copiar', 'pegar'...)",
+            "grabando": "ESCUCHAR — Grabando... (clic: parar y copiar)",
             "procesando": "ESCUCHAR — Analizando voz y transcribiendo...",
             "desactivado": "ESCUCHAR — Desactivado (clic derecho para activar)",
         }
         return mensajes[est]
 
     def _callback_audio(self, indata, frames, tiempo, status):
-        if self.grabando:
-            self._bloques.append(indata.copy())
+        bloque = indata.copy().flatten()
+        if self.grabando and not self.dictado_continuo:
+            self._bloques_manual.append(bloque)
+        if self.comandos_voz or self.dictado_continuo:
+            try:
+                self._cola_audio.put_nowait(bloque)
+            except queue.Full:
+                try:
+                    self._cola_audio.get_nowait()
+                    self._cola_audio.put_nowait(bloque)
+                except Exception:
+                    pass
 
-    def toggle_clic(self):
-        with self._lock:
-            if not self.habilitado or self.procesando:
-                return
-            if not self.grabando:
-                self._iniciar_grabacion()
-            else:
-                self._parar_y_procesar(descartar=False)
+    def _asegurar_stream_y_hilo(self):
+        if self._stream is None:
+            try:
+                self._stream = sd.InputStream(
+                    samplerate=FRECUENCIA_MUESTREO,
+                    channels=1,
+                    blocksize=1600,  # 100 ms por bloque
+                    dtype="float32",
+                    callback=self._callback_audio,
+                )
+                self._stream.start()
+            except Exception as e:
+                self._stream = None
+                registrar("ERROR", f"Error al iniciar microfono: {e}")
+                return False
 
-    def _iniciar_grabacion(self):
-        self._bloques = []
-        try:
-            self._stream = sd.InputStream(
-                samplerate=FRECUENCIA_MUESTREO,
-                channels=1,
-                dtype="float32",
-                callback=self._callback_audio,
-            )
-            self.grabando = True
-            self._stream.start()
-            registrar("ESCUCHAR", "Inicio de grabacion")
-        except Exception as e:
-            self.grabando = False
-            self._stream = None
-            registrar("ERROR", f"Error al iniciar microfono: {e}")
-        self.al_cambiar_estado()
+        if self._hilo_guardia is None or not self._hilo_guardia.is_alive():
+            self._evento_detener_hilo.clear()
+            self._hilo_guardia = threading.Thread(target=self._bucle_escucha_continua, daemon=True)
+            self._hilo_guardia.start()
+        return True
 
     def _cerrar_stream(self):
         stream = self._stream
@@ -1528,110 +2155,677 @@ class MotorEscuchar:
             except Exception:
                 pass
 
-    def _parar_y_procesar(self, descartar=False):
+    def _crear_reconocedores_comandos(self):
+        modelo = self._buscar_modelo_local()
+        # Vocabulario COMPLETO de espanol (evita que palabras como 'aparecer' o 'espero'
+        # se fuercen a 'para escuchar' por gramatica restringida)
+        rec_guardia = vosk.KaldiRecognizer(modelo, FRECUENCIA_MUESTREO)
+        rec_cierre = vosk.KaldiRecognizer(modelo, FRECUENCIA_MUESTREO)
+        return rec_guardia, rec_cierre
+
+    def _bucle_escucha_continua(self):
+        """Hilo unificado: escucha comandos en guardia y gestiona silencios en dictado continuo."""
+        rec_guardia = None
+        rec_cierre = None
+        sos_vad = signal.butter(4, [110.0, 3800.0], btype="bandpass", fs=FRECUENCIA_MUESTREO, output="sos")
+        zi_vad = np.zeros((sos_vad.shape[0], 2), dtype=np.float64)
+        ruido_ema = None
+        gan_ema = 20.0
+        tiempo_voz_trozo = 0.0
+        tiempo_silencio = 0.0
+        ultimo_cmd_ts = 0.0
+        silenciar_hasta = 0.0
+        modo_previo = None
+
+        while not self._evento_detener_hilo.is_set():
+            try:
+                bloque = self._cola_audio.get(timeout=0.25)
+            except queue.Empty:
+                continue
+
+            if not self.habilitado:
+                continue
+
+            # Ignorar audio en modo grabacion manual pura (clic izquierdo)
+            if self.grabando and not self.dictado_continuo:
+                continue
+
+            if not self.comandos_voz and not self.dictado_continuo:
+                continue
+
+            ahora = time.time()
+            # Descartar audio justo tras nuestros propios pitidos de confirmacion
+            if ahora < silenciar_hasta:
+                continue
+
+            if rec_guardia is None:
+                try:
+                    rec_guardia, rec_cierre = self._crear_reconocedores_comandos()
+                except Exception as e:
+                    registrar("ERROR", f"No se pudo iniciar Vosk de comandos: {e}")
+                    time.sleep(2.0)
+                    continue
+
+            modo_actual = "dictado" if self.dictado_continuo else "guardia"
+            if modo_actual != modo_previo:
+                rec_guardia.Reset()
+                rec_cierre.Reset()
+                tiempo_voz_trozo = 0.0
+                tiempo_silencio = 0.0
+                modo_previo = modo_actual
+
+            # Paso-banda vocal orden 4 en streaming (hunde zumbido 50Hz -40dB sin tocar la voz)
+            filtrado, zi_vad = signal.sosfilt(sos_vad, bloque.astype(np.float64), zi=zi_vad)
+            filtrado = filtrado.astype(np.float32)
+
+            rms_f = float(np.sqrt(np.mean(filtrado * filtrado) + 1e-12))
+            pico_b = float(np.max(np.abs(filtrado)) + 1e-6)
+            dur_b = len(bloque) / float(FRECUENCIA_MUESTREO)
+
+            # Calibracion 100% dinamica del suelo de ruido del microfono actual
+            if ruido_ema is None:
+                ruido_ema = max(1e-5, rms_f)
+
+            umbral_vad = max(1e-4, ruido_ema * 1.9)
+            es_voz = rms_f >= umbral_vad
+            if not es_voz:
+                ruido_ema = 0.90 * ruido_ema + 0.10 * rms_f
+            else:
+                # Si el ruido de fondo sube muy lento, adaptarse suavemente
+                ruido_ema = 0.997 * ruido_ema + 0.003 * min(rms_f, ruido_ema * 1.5)
+
+            # Ganancia adaptativa para que Vosk de comandos oiga incluso en micros muy bajos
+            if es_voz:
+                gan_obj = min(CFG.ganancia_auto_max, max(1.0, 0.50 / pico_b))
+                gan_ema = 0.65 * gan_ema + 0.35 * gan_obj
+            bloque_amp = np.tanh(filtrado * gan_ema).astype(np.float32)
+            pcm_bytes = np.clip(bloque_amp * 32767.0, -32768, 32767).astype(np.int16).tobytes()
+
+            # Mientras el altavoz habla, pausar TANTO dictado continuo como guardia para evitar eco
+            if self.motor_hablar and self.motor_hablar.hablando:
+                if tiempo_voz_trozo > 0.0 or self._bloques_continuo:
+                    self._bloques_continuo = []
+                    tiempo_voz_trozo = 0.0
+                    tiempo_silencio = 0.0
+                    self._consumir_directo()
+                rec_guardia.Reset()
+                rec_cierre.Reset()
+                silenciar_hasta = ahora + 0.45
+                continue
+
+            # --- MODO DICTADO CONTINUO (abierto por voz "escuchar") ---
+            if self.dictado_continuo:
+                if es_voz:
+                    tiempo_voz_trozo += dur_b
+                    tiempo_silencio = 0.0
+                    self._bloques_continuo.append(bloque)
+                else:
+                    if tiempo_voz_trozo > 0.0:
+                        tiempo_silencio += dur_b
+                        self._bloques_continuo.append(bloque)
+                    else:
+                        # Mantener 0.5s de pre-buffer antes de empezar a hablar para no cortar el inicio
+                        self._bloques_continuo.append(bloque)
+                        if len(self._bloques_continuo) > 5:
+                            self._bloques_continuo.pop(0)
+
+                # Comprobar comando explicito de cierre (vocabulario completo: sin falsos cortes)
+                txt_cierre = ""
+                es_final_c = False
+                if rec_cierre.AcceptWaveform(pcm_bytes):
+                    txt_cierre = json.loads(rec_cierre.Result()).get("text", "")
+                    es_final_c = True
+                else:
+                    txt_cierre = json.loads(rec_cierre.PartialResult()).get("partial", "")
+
+                norm_c = _normalizar_cmd(txt_cierre)
+                cmd_fin = None
+                if es_final_c:
+                    cmd_fin = _coincide_comando(norm_c, CFG.cmd_cerrar_micro)
+                elif norm_c:
+                    for fr in CFG.cmd_cerrar_micro:
+                        if norm_c == fr or norm_c.endswith(" " + fr):
+                            cmd_fin = fr
+                            break
+
+                if cmd_fin and (ahora - ultimo_cmd_ts) > 1.2:
+                    ultimo_cmd_ts = ahora
+                    silenciar_hasta = ahora + 0.45
+                    registrar("COMANDO", f"Cerrar microfono detectado ('{cmd_fin}')")
+                    era_directo = self._directo_activo()
+                    emitidas_prev = self._consumir_directo()
+                    bloques_prev = self._bloques_continuo
+                    # Quitar aprox los ultimos 1.1 s (donde se dijo el comando de cierre)
+                    n_quitar = min(len(bloques_prev), 11)
+                    bloques_utiles = bloques_prev[:-n_quitar] if tiempo_voz_trozo >= 1.3 else []
+                    self._bloques_continuo = []
+                    tiempo_voz_trozo = 0.0
+                    tiempo_silencio = 0.0
+                    with self._lock:
+                        self.dictado_continuo = False
+                        self.grabando = False
+                    rec_cierre.Reset()
+                    rec_guardia.Reset()
+                    pitar_async([(620, 70), (420, 110)])
+                    self.al_cambiar_estado()
+                    if bloques_utiles:
+                        if era_directo:
+                            self._lanzar_directo_final(
+                                bloques_utiles,
+                                emitidas_prev=emitidas_prev,
+                                poner_punto=True,
+                                limpiar_cierre=True,
+                            )
+                        else:
+                            self._lanzar_procesado(
+                                bloques_utiles,
+                                auto_pegar=self.auto_pegar_dictado,
+                                recortar_clic=False,
+                                limpiar_cierre=True,
+                            )
+                    continue
+
+                # Escritura en directo: confirmar y teclear cada palabra en cuanto termina
+                if self._directo_activo():
+                    dur_buf = len(self._bloques_continuo) * dur_b
+                    # Ventana deslizante corta para mantener inferencia siempre en ~100-300 ms
+                    if (dur_buf >= 6.5 and tiempo_silencio >= 0.15) or dur_buf >= 8.5:
+                        bloques_trozo = list(self._bloques_continuo)
+                        emitidas_prev = self._consumir_directo()
+                        self._bloques_continuo = []
+                        tiempo_voz_trozo = 0.0
+                        tiempo_silencio = 0.0
+                        rec_cierre.Reset()
+                        if bloques_trozo:
+                            self._lanzar_directo_final(
+                                bloques_trozo,
+                                emitidas_prev=emitidas_prev,
+                                poner_punto=False,
+                                limpiar_cierre=True,
+                            )
+                        continue
+
+                    if (
+                        tiempo_voz_trozo >= 0.35
+                        and tiempo_silencio < CFG.silencio_imprimir_s
+                        and (ahora - self._ultimo_directo_ts) >= 0.25
+                    ):
+                        with self._lock_directo:
+                            ocupado = self._directo_ocupado
+                            if not ocupado:
+                                self._directo_ocupado = True
+                                self._ultimo_directo_ts = ahora
+                                gen_actual = self._directo_gen
+                        if not ocupado:
+                            self._lanzar_directo_paso(list(self._bloques_continuo), gen_actual)
+
+                # Si hubo voz y luego silencio >= silencio_imprimir_s -> imprimir este trozo
+                if tiempo_voz_trozo >= 0.35 and tiempo_silencio >= CFG.silencio_imprimir_s:
+                    sobrante = max(0, int((tiempo_silencio - 0.25) / dur_b))
+                    bloques_trozo = self._bloques_continuo[:-sobrante] if 0 < sobrante < len(self._bloques_continuo) else list(self._bloques_continuo)
+                    era_directo = self._directo_activo()
+                    emitidas_prev = self._consumir_directo()
+                    registrar(
+                        "DICTADO",
+                        f"Silencio detectado (voz={tiempo_voz_trozo:.2f}s, sil={tiempo_silencio:.2f}s, "
+                        f"ruido={ruido_ema:.5f}, gan={gan_ema:.1f}x, directo={era_directo}) -> procesando {len(bloques_trozo)} bloques",
+                    )
+                    self._bloques_continuo = []
+                    tiempo_voz_trozo = 0.0
+                    tiempo_silencio = 0.0
+                    rec_cierre.Reset()
+                    if bloques_trozo:
+                        if era_directo:
+                            self._lanzar_directo_final(
+                                bloques_trozo,
+                                emitidas_prev=emitidas_prev,
+                                poner_punto=True,
+                                limpiar_cierre=True,
+                            )
+                        else:
+                            self._lanzar_procesado(
+                                bloques_trozo,
+                                auto_pegar=self.auto_pegar_dictado,
+                                recortar_clic=False,
+                                limpiar_cierre=True,
+                            )
+                continue
+
+            # --- MODO GUARDIA (solo comandos de texto/portapapeles: escuchar, copiar, pegar) ---
+            # Mientras el altavoz habla, pausar deteccion de comandos para evitar auto-disparo por eco
+            if self.motor_hablar and self.motor_hablar.hablando:
+                rec_guardia.Reset()
+                continue
+
+            txt_cmd = ""
+            es_final_g = False
+            if rec_guardia.AcceptWaveform(pcm_bytes):
+                txt_cmd = json.loads(rec_guardia.Result()).get("text", "")
+                es_final_g = True
+            else:
+                txt_cmd = json.loads(rec_guardia.PartialResult()).get("partial", "")
+
+            norm_cmd = _normalizar_cmd(txt_cmd)
+            if not norm_cmd or (ahora - ultimo_cmd_ts) < 1.2:
+                continue
+
+            # Exigir frase limpia (evitar disparos por palabras sueltas en medio de otra frase)
+            n_pals = len(norm_cmd.split())
+            cmd_abr = _coincide_comando(norm_cmd, CFG.cmd_abrir_micro) if (es_final_g or norm_cmd in CFG.cmd_abrir_micro) else None
+            if cmd_abr and n_pals <= 4:
+                ultimo_cmd_ts = ahora
+                silenciar_hasta = ahora + 0.45
+                rec_guardia.Reset()
+                rec_cierre.Reset()
+                self._consumir_directo()
+                registrar("COMANDO", f"Abrir microfono / dictado continuo ('{cmd_abr}')")
+                with self._lock:
+                    self._bloques_continuo = []
+                    self.dictado_continuo = True
+                    self.grabando = True
+                pitar_async([(740, 65), (980, 75)])
+                self.al_cambiar_estado()
+                continue
+
+            cmd_cop = _coincide_comando(norm_cmd, CFG.cmd_copiar) if (es_final_g or norm_cmd in CFG.cmd_copiar) else None
+            if cmd_cop and n_pals <= 3:
+                ultimo_cmd_ts = ahora
+                silenciar_hasta = ahora + 0.45
+                rec_guardia.Reset()
+                registrar("COMANDO", f"Copiar al portapapeles ('{cmd_cop}')")
+                enviar_atajo_ctrl(VK_C)
+                pitar_async([(1046, 65)])
+                continue
+
+            cmd_peg = _coincide_comando(norm_cmd, CFG.cmd_pegar) if (es_final_g or norm_cmd in CFG.cmd_pegar) else None
+            if cmd_peg and n_pals <= 3:
+                ultimo_cmd_ts = ahora
+                silenciar_hasta = ahora + 0.45
+                rec_guardia.Reset()
+                registrar("COMANDO", f"Pegar desde portapapeles ('{cmd_peg}')")
+                enviar_atajo_ctrl(VK_V)
+                pitar_async([(660, 65)])
+                continue
+
+            cmd_ent = _coincide_comando(norm_cmd, CFG.cmd_enter) if (es_final_g or norm_cmd in CFG.cmd_enter) else None
+            if cmd_ent and n_pals <= 3:
+                ultimo_cmd_ts = ahora
+                silenciar_hasta = ahora + 0.45
+                rec_guardia.Reset()
+                registrar("COMANDO", f"Pulsar Enter ('{cmd_ent}')")
+                enviar_tecla(VK_RETURN)
+                pitar_async([(880, 55)])
+                continue
+
+    def toggle_clic(self):
+        with self._lock:
+            if not self.habilitado:
+                return
+            if not self.grabando:
+                if self.procesando:
+                    return
+                self._iniciar_grabacion_manual()
+            else:
+                if self.dictado_continuo:
+                    era_directo = self._directo_activo()
+                    emitidas_prev = self._consumir_directo()
+                    bloques = self._bloques_continuo
+                    self._bloques_continuo = []
+                    self.dictado_continuo = False
+                    self.grabando = False
+                    pitar_async([(620, 70), (420, 110)])
+                    self.al_cambiar_estado()
+                    if bloques:
+                        if era_directo:
+                            self._lanzar_directo_final(
+                                bloques,
+                                emitidas_prev=emitidas_prev,
+                                poner_punto=True,
+                                limpiar_cierre=True,
+                            )
+                        else:
+                            self._lanzar_procesado(bloques, auto_pegar=self.auto_pegar_dictado, recortar_clic=True, limpiar_cierre=True)
+                else:
+                    self._parar_grabacion_manual(descartar=False)
+
+    def _iniciar_grabacion_manual(self):
+        self._bloques_manual = []
+        self.dictado_continuo = False
+        self.grabando = True
+        if not self._asegurar_stream_y_hilo():
+            self.grabando = False
+        else:
+            registrar("ESCUCHAR", "Inicio de grabacion manual")
+        self.al_cambiar_estado()
+
+    def _parar_grabacion_manual(self, descartar=False):
         self.grabando = False
-        self._cerrar_stream()
-        bloques = self._bloques
-        self._bloques = []
+        if not self.comandos_voz:
+            self._cerrar_stream()
+        bloques = self._bloques_manual
+        self._bloques_manual = []
 
         if descartar or not bloques:
             self.al_cambiar_estado()
             return
 
+        self._lanzar_procesado(bloques, auto_pegar=False, recortar_clic=True, limpiar_cierre=False)
+
+    def _preparar_audio_directo(self, bloques):
+        """Aplica filtros y ganancia automatica al bloque actual para inferencia Parakeet en directo."""
+        audio_bruto = np.concatenate(bloques, axis=0).flatten()
+        duracion_total = len(audio_bruto) / float(FRECUENCIA_MUESTREO)
+        if self.filtros_auto:
+            audio_bruto = aplicar_filtros_auto(audio_bruto, FRECUENCIA_MUESTREO)
+        p99 = float(np.percentile(np.abs(audio_bruto), 99))
+        if p99 < 8e-4:
+            return None, duracion_total, 1.0
+        ganancia = min(CFG.ganancia_auto_max, max(1.0, 0.60 / p99))
+        audio_stt = np.tanh(audio_bruto * ganancia).astype(np.float32) if ganancia > 1.0 else audio_bruto.astype(np.float32)
+        return audio_stt, duracion_total, ganancia
+
+    def _lanzar_directo_paso(self, bloques, gen):
+        threading.Thread(
+            target=self._hilo_directo_paso,
+            args=(bloques, gen),
+            daemon=True,
+        ).start()
+
+    def _hilo_directo_paso(self, bloques, gen):
+        try:
+            with self._lock_proceso:
+                with self._lock_directo:
+                    if gen != self._directo_gen or not self.dictado_continuo:
+                        return
+                audio_stt, dur_s, gan = self._preparar_audio_directo(bloques)
+                if audio_stt is None:
+                    return
+                t0 = time.perf_counter()
+                motor_d, texto = self._transcribir_directo(audio_stt)
+                t_ms = int((time.perf_counter() - t0) * 1000)
+                if not texto:
+                    return
+
+                # Respaldo de cierre por voz detectado en directo
+                cmd_cierre = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_cerrar_micro)
+                if cmd_cierre and self.dictado_continuo:
+                    registrar("COMANDO", f"Cerrar microfono detectado en directo ('{cmd_cierre}')")
+                    texto_limpio, _ = _quitar_comando_final(texto, [], CFG.cmd_cerrar_micro)
+                    pals_limpias = _limpiar_palabras_directo(texto_limpio)
+                    emitidas_prev = self._consumir_directo()
+                    with self._lock:
+                        self.dictado_continuo = False
+                        self.grabando = False
+                        self._bloques_continuo = []
+                    pitar_async([(620, 70), (420, 110)])
+                    self.al_cambiar_estado()
+                    if len(pals_limpias) > emitidas_prev and self.habilitado:
+                        resto = " ".join(pals_limpias[emitidas_prev:]).strip()
+                        if resto:
+                            escribir_texto_unicode(resto + " ")
+                    return
+
+                pals = _limpiar_palabras_directo(texto)
+                nuevas = []
+                with self._lock_directo:
+                    if gen != self._directo_gen or not self.dictado_continuo:
+                        return
+                    prev = self._directo_prev_pals
+                    em = self._directo_emitidas
+                    # Solo miramos a partir de las palabras ya emitidas (nunca se atasca si cambia una vieja)
+                    max_terminadas = max(0, len(pals) - 1)
+                    limite = em
+                    while limite < max_terminadas and limite < len(prev) and pals[limite] == prev[limite]:
+                        limite += 1
+                    # Si ya hay 2+ palabras detras, la palabra ya termino aunque variara ligeramente
+                    garantizado = max(0, len(pals) - 2)
+                    if garantizado > limite:
+                        limite = garantizado
+                    if limite > em:
+                        nuevas = pals[em:limite]
+                        self._directo_emitidas = limite
+                    self._directo_prev_pals = pals
+
+                if nuevas and self.habilitado:
+                    lote = " ".join(nuevas)
+                    escribir_texto_unicode(lote + " ")
+                    registrar(
+                        "DICTADO",
+                        f"directo paso (+{len(nuevas)} pal, dur={dur_s:.1f}s, {t_ms}ms, gan={gan:.1f}x) -> '{lote}'",
+                    )
+        except Exception as e:
+            registrar("ERROR", f"Error en escritura en directo: {e}")
+        finally:
+            with self._lock_directo:
+                if gen == self._directo_gen:
+                    self._directo_ocupado = False
+
+    def _lanzar_directo_final(self, bloques, emitidas_prev=0, poner_punto=True, limpiar_cierre=True):
+        threading.Thread(
+            target=self._hilo_directo_final,
+            args=(bloques, emitidas_prev, poner_punto, limpiar_cierre),
+            daemon=True,
+        ).start()
+
+    def _hilo_directo_final(self, bloques, emitidas_prev=0, poner_punto=True, limpiar_cierre=True):
+        with self._lock_proceso:
+            try:
+                audio_stt, dur_s, gan = self._preparar_audio_directo(bloques)
+                if audio_stt is None:
+                    return
+                t0 = time.perf_counter()
+                motor_d, texto = self._transcribir_directo(audio_stt)
+                t_ms = int((time.perf_counter() - t0) * 1000)
+                if not texto:
+                    return
+
+                if limpiar_cierre:
+                    cmd_cierre = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_cerrar_micro)
+                    if cmd_cierre and self.dictado_continuo:
+                        registrar("COMANDO", f"Cerrar microfono detectado en directo ('{cmd_cierre}')")
+                        self._consumir_directo()
+                        with self._lock:
+                            self.dictado_continuo = False
+                            self.grabando = False
+                            self._bloques_continuo = []
+                        pitar_async([(620, 70), (420, 110)])
+                        self.al_cambiar_estado()
+                    texto, _ = _quitar_comando_final(texto, [], CFG.cmd_cerrar_micro)
+                    if not texto.strip():
+                        return
+
+                pals = _limpiar_palabras_directo(texto)
+                restantes = pals[emitidas_prev:] if emitidas_prev < len(pals) else []
+                lote = " ".join(restantes).strip()
+                if lote and self.habilitado:
+                    escribir_texto_unicode(lote + " ")
+
+                registrar(
+                    "ESCUCHAR",
+                    f"stt={motor_d or 'directo'} modo=directo dur={dur_s:.2f}s {t_ms}ms gan={gan:.1f}x "
+                    f"emitidas_prev={emitidas_prev} | resto='{lote}' | total='{' '.join(pals)}'",
+                )
+            except Exception as e:
+                registrar("ERROR", f"Error al finalizar escritura en directo: {e}")
+
+    def _lanzar_procesado(self, bloques, auto_pegar=False, recortar_clic=True, limpiar_cierre=False):
         self.procesando = True
         self.al_cambiar_estado()
-        threading.Thread(target=self._hilo_procesar, args=(bloques,), daemon=True).start()
+        threading.Thread(
+            target=self._hilo_procesar,
+            args=(bloques, auto_pegar, recortar_clic, limpiar_cierre),
+            daemon=True,
+        ).start()
 
-    def _hilo_procesar(self, bloques):
-        try:
-            audio_bruto = np.concatenate(bloques, axis=0).flatten()
-            duracion_total = len(audio_bruto) / float(FRECUENCIA_MUESTREO)
-            # Recortar los ultimos 0.18 s (clic del raton al parar la grabacion)
-            if len(audio_bruto) > int(FRECUENCIA_MUESTREO * 0.65):
-                audio_bruto = audio_bruto[:-int(FRECUENCIA_MUESTREO * 0.18)]
+    def _hilo_procesar(self, bloques, auto_pegar=False, recortar_clic=True, limpiar_cierre=False):
+        with self._lock_proceso:
+            try:
+                audio_bruto = np.concatenate(bloques, axis=0).flatten()
+                duracion_total = len(audio_bruto) / float(FRECUENCIA_MUESTREO)
+                # Recortar los ultimos 0.18 s (clic del raton al parar manualmente)
+                if recortar_clic and len(audio_bruto) > int(FRECUENCIA_MUESTREO * 0.65):
+                    audio_bruto = audio_bruto[:-int(FRECUENCIA_MUESTREO * 0.18)]
 
-            if self.filtros_auto:
-                audio_bruto = aplicar_filtros_auto(audio_bruto, FRECUENCIA_MUESTREO)
+                if self.filtros_auto:
+                    audio_bruto = aplicar_filtros_auto(audio_bruto, FRECUENCIA_MUESTREO)
 
-            # Ganancia automatica (Auto) segun el pico real del audio
-            p99 = float(np.percentile(np.abs(audio_bruto), 99))
-            if p99 > 5e-4:
-                ganancia = min(CFG.ganancia_auto_max, max(1.0, 0.60 / p99))
-            else:
-                ganancia = 1.0
+                # Ganancia automatica (Auto) segun el pico real del audio
+                p99 = float(np.percentile(np.abs(audio_bruto), 99))
+                # En dictado continuo, descartar silencio puro (< -62 dB) al instante sin gastar Whisper
+                if auto_pegar and p99 < 8e-4:
+                    return
+                if p99 > 5e-4:
+                    ganancia = min(CFG.ganancia_auto_max, max(1.0, 0.60 / p99))
+                else:
+                    ganancia = 1.0
 
-            # Amplificador de microfono con limitador suave (evita saturacion al escuchar lejos)
-            if ganancia > 1.0:
-                audio_vosk = np.tanh(audio_bruto * ganancia).astype(np.float32)
-                audio_analisis = np.clip(audio_bruto * ganancia, -1.0, 1.0).astype(np.float32)
-            else:
-                audio_vosk = (audio_bruto * ganancia).astype(np.float32)
-                audio_analisis = audio_vosk
+                # Amplificador de microfono con limitador suave (evita saturacion al escuchar lejos)
+                if ganancia > 1.0:
+                    audio_vosk = np.tanh(audio_bruto * ganancia).astype(np.float32)
+                    audio_analisis = np.clip(audio_bruto * ganancia, -1.0, 1.0).astype(np.float32)
+                else:
+                    audio_vosk = (audio_bruto * ganancia).astype(np.float32)
+                    audio_analisis = audio_vosk
 
-            audio_i16 = np.clip(audio_vosk * 32767.0, -32768, 32767).astype(np.int16)
+                audio_i16 = np.clip(audio_vosk * 32767.0, -32768, 32767).astype(np.int16)
 
-            motor_usado = "vosk"
-            texto = ""
-            palabras_ts = []
-            if CFG.motor_stt in ("auto", "whisper"):
-                texto_w, pals_w = self._transcribir_whisper(audio_vosk)
-                if texto_w is not None:
-                    motor_usado = "whisper"
-                    texto = texto_w
-                    palabras_ts = pals_w
+                motor_usado = "vosk"
+                texto = ""
+                palabras_ts = []
+                rapido = self.modo_rapido
+                if CFG.motor_stt in ("auto", "es", "fastconformer_es"):
+                    texto_e, pals_e = self._transcribir_es(audio_vosk, rapido=rapido)
+                    if texto_e is not None:
+                        motor_usado = "fastconformer_es"
+                        texto = texto_e
+                        palabras_ts = pals_e
 
-            if motor_usado != "whisper":
-                texto, palabras_ts = self._transcribir_vosk(audio_i16)
+                if motor_usado == "vosk" and CFG.motor_stt == "parakeet":
+                    texto_p, pals_p = self._transcribir_parakeet(audio_vosk, rapido=rapido)
+                    if texto_p is not None:
+                        motor_usado = "parakeet"
+                        texto = texto_p
+                        palabras_ts = pals_p
 
-            datos_voz = self._analizador.analizar(audio_analisis, texto)
-            sonidos, eventos_ts = self._sonidos.clasificar_temporal(
-                audio_analisis, ignorar_silencio=self.ignorar_silencio
-            )
-            salida = self._analizador.formatear_salida(
-                texto,
-                datos_voz,
-                sonidos,
-                audio=audio_analisis,
-                palabras_ts=palabras_ts,
-                eventos_ts=eventos_ts,
-                duracion_s=duracion_total,
-            )
+                if motor_usado == "vosk" and CFG.motor_stt in ("auto", "es", "fastconformer_es", "whisper"):
+                    texto_w, pals_w = self._transcribir_whisper(audio_vosk, rapido=rapido)
+                    if texto_w is not None:
+                        motor_usado = "whisper"
+                        texto = texto_w
+                        palabras_ts = pals_w
 
-            resumen_voz = (
-                f"tono={datos_voz['tono_hz']}Hz({datos_voz['registro']},{datos_voz['contorno']}) "
-                f"vol={datos_voz['volumen_db']}dB(pico={datos_voz['pico_db']}dB,din={datos_voz['dinamica_db']}dB) "
-                f"ritmo={datos_voz['pal_s']}pal/s calidad={datos_voz['calidad']} exp={datos_voz['expresion']}"
-            ) if datos_voz else "sin_datos"
-            registrar(
-                "ESCUCHAR",
-                f"stt={motor_usado} dur={duracion_total:.2f}s gan={ganancia:.1f}x filtros_auto={self.filtros_auto} | "
-                f"texto_bruto='{texto}' | sonidos={sonidos} | eventos={eventos_ts} | "
-                f"metricas=({resumen_voz}) | salida='{salida}'",
-            )
+                if motor_usado == "vosk":
+                    texto, palabras_ts = self._transcribir_vosk(audio_i16)
 
-            if salida and self.habilitado:
-                pyperclip.copy(salida)
-        except Exception as e:
-            registrar("ERROR", f"Error al procesar audio en ESCUCHAR: {e}")
-        finally:
-            self.procesando = False
-            self.al_cambiar_estado()
+                if limpiar_cierre and texto:
+                    # Respaldo con Whisper: si Vosk no oyo el cierre (lejos/ruido) pero Whisper si, cerrar micro!
+                    cmd_cierre_w = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_cerrar_micro)
+                    if cmd_cierre_w and self.dictado_continuo:
+                        registrar("COMANDO", f"Cerrar microfono detectado por Whisper ('{cmd_cierre_w}')")
+                        with self._lock:
+                            self.dictado_continuo = False
+                            self.grabando = False
+                            self._bloques_continuo = []
+                        pitar_async([(620, 70), (420, 110)])
+                        self.al_cambiar_estado()
+                    texto, palabras_ts = _quitar_comando_final(texto, palabras_ts, CFG.cmd_cerrar_micro)
+                    if cmd_cierre_w and not texto.strip():
+                        return
+
+                # Modo rapido: texto limpio y directo de Whisper sin YAMNet ni analisis prosodico
+                if rapido:
+                    salida = texto.strip()
+                    if not salida:
+                        return
+                    if salida[0].islower():
+                        salida = salida[0].upper() + salida[1:]
+                    if salida[-1] not in ".?!…":
+                        salida += "."
+                    registrar(
+                        "ESCUCHAR",
+                        f"stt={motor_usado} modo={'rapido-cont' if auto_pegar else 'rapido-man'} "
+                        f"dur={duracion_total:.2f}s gan={ganancia:.1f}x | salida='{salida}'",
+                    )
+                    if self.habilitado:
+                        if auto_pegar:
+                            escribir_texto_unicode(salida + " ")
+                        else:
+                            pyperclip.copy(salida)
+                    return
+
+                # En dictado continuo, si solo fue ruido/silencio sin palabras ni sonido claro, no ensuciar
+                if auto_pegar and not texto.strip():
+                    sonidos_tmp, _ = self._sonidos.clasificar_temporal(
+                        audio_analisis, ignorar_silencio=self.ignorar_silencio
+                    )
+                    no_voc = [(n, p) for n, p in sonidos_tmp if n not in ("Voz", "Silencio") and p >= 45.0]
+                    if not no_voc:
+                        return
+
+                datos_voz = self._analizador.analizar(audio_analisis, texto)
+                sonidos, eventos_ts = self._sonidos.clasificar_temporal(
+                    audio_analisis, ignorar_silencio=self.ignorar_silencio
+                )
+                salida = self._analizador.formatear_salida(
+                    texto,
+                    datos_voz,
+                    sonidos,
+                    audio=audio_analisis,
+                    palabras_ts=palabras_ts,
+                    eventos_ts=eventos_ts,
+                    duracion_s=duracion_total,
+                )
+
+                resumen_voz = (
+                    f"tono={datos_voz['tono_hz']}Hz({datos_voz['registro']},{datos_voz['contorno']}) "
+                    f"vol={datos_voz['volumen_db']}dB(pico={datos_voz['pico_db']}dB,din={datos_voz['dinamica_db']}dB) "
+                    f"ritmo={datos_voz['pal_s']}pal/s calidad={datos_voz['calidad']} exp={datos_voz['expresion']}"
+                ) if datos_voz else "sin_datos"
+                registrar(
+                    "ESCUCHAR",
+                    f"stt={motor_usado} modo={'continuo' if auto_pegar else 'manual'} dur={duracion_total:.2f}s "
+                    f"gan={ganancia:.1f}x filtros_auto={self.filtros_auto} | "
+                    f"texto_bruto='{texto}' | sonidos={sonidos} | eventos={eventos_ts} | "
+                    f"metricas=({resumen_voz}) | salida='{salida}'",
+                )
+
+                if salida and self.habilitado:
+                    if auto_pegar:
+                        # Escribir directo donde esta el cursor SIN tocar el portapapeles ni pulsar Enter
+                        escribir_texto_unicode(salida + " ")
+                    else:
+                        pyperclip.copy(salida)
+            except Exception as e:
+                registrar("ERROR", f"Error al procesar audio en ESCUCHAR: {e}")
+            finally:
+                self.procesando = False
+                self.al_cambiar_estado()
 
     def alternar_habilitado(self):
         with self._lock:
             self.habilitado = not self.habilitado
-            if not self.habilitado and self.grabando:
-                self._parar_y_procesar(descartar=True)
+            if not self.habilitado:
+                self.grabando = False
+                self.dictado_continuo = False
+                self._bloques_manual = []
+                self._bloques_continuo = []
+                self._consumir_directo()
+                self._cerrar_stream()
             else:
-                self.al_cambiar_estado()
+                if self.comandos_voz:
+                    self._asegurar_stream_y_hilo()
+            self.al_cambiar_estado()
 
     def detener_todo(self):
         with self._lock:
             self.habilitado = False
-            if self.grabando:
-                self.grabando = False
-                self._cerrar_stream()
-                self._bloques = []
+            self.grabando = False
+            self.dictado_continuo = False
+            self._consumir_directo()
+            self._evento_detener_hilo.set()
+            self._cerrar_stream()
+            self._bloques_manual = []
+            self._bloques_continuo = []
 
 
 # =============================================================================
@@ -1747,8 +2941,8 @@ class MotorHablar:
 
             r, p, v = base_rate, base_pitch, base_vol
 
-            # Detectar acotaciones de rol (*susurra*, *tose*, etc.) sin leer asteriscos
-            es_susurro_rol = bool(re.search(r"\*[^*]*susurr[^*]*\*", frase, re.IGNORECASE))
+            # Detectar acotaciones de rol (*susurra*, *voz baja*, *tose*, etc.) sin leer asteriscos
+            es_susurro_rol = bool(re.search(r"\*[^*]*(?:susurr|voz baja)[^*]*\*", frase, re.IGNORECASE))
             frase_limpia = re.sub(r"\*[^*]+\*\s*", "", frase).strip()
             if not frase_limpia:
                 # Si solo era una acotacion (ej. "*tose fuerte*"), leerla suave sin asteriscos
@@ -1825,6 +3019,11 @@ class MotorHablar:
                 pygame.mixer.music.stop()
             except Exception:
                 pass
+
+    def parar_por_voz(self):
+        with self._lock:
+            if self.hablando:
+                self._solicitar_parada()
 
     def _generar_wav_sapi(self, frase, r, p, v, ruta_wav):
         # Traducir rate (-45..+50 %) a SAPI (-10..+10) y volumen (0..100)
@@ -1956,7 +3155,7 @@ class AppOndasTray:
         self.iconos = GestorIconos()
         self.hwnd = None
         self.hablar = MotorHablar(self._notificar_actualizacion)
-        self.escuchar = MotorEscuchar(self._notificar_actualizacion)
+        self.escuchar = MotorEscuchar(self._notificar_actualizacion, motor_hablar=self.hablar)
         self._wndproc = WNDPROC(self._procesar_mensaje)
 
     def _guardar_preferencias(self):
@@ -1966,6 +3165,10 @@ class AppOndasTray:
             self.escuchar.habilitado,
             self.escuchar.ignorar_silencio,
             self.escuchar.filtros_auto,
+            self.escuchar.comandos_voz,
+            self.escuchar.auto_pegar_dictado,
+            self.escuchar.modo_rapido,
+            self.escuchar.escritura_directo,
         )
 
     def _notificar_actualizacion(self):
@@ -2034,6 +3237,18 @@ class AppOndasTray:
             etiqueta = "Desactivar Escuchar" if self.escuchar.habilitado else "Activar Escuchar"
             user32.AppendMenuW(menu, MF_STRING, CMD_TOGGLE_ESCUCHAR, etiqueta)
 
+            flags_cmd = MF_STRING | (MF_CHECKED if self.escuchar.comandos_voz else 0)
+            user32.AppendMenuW(menu, flags_cmd, CMD_TOGGLE_COMANDOS_VOZ, "Comandos voz")
+
+            flags_peg = MF_STRING | (MF_CHECKED if self.escuchar.auto_pegar_dictado else 0)
+            user32.AppendMenuW(menu, flags_peg, CMD_TOGGLE_AUTO_PEGAR, "Auto-pegar al dictar")
+
+            flags_rap = MF_STRING | (MF_CHECKED if self.escuchar.modo_rapido else 0)
+            user32.AppendMenuW(menu, flags_rap, CMD_TOGGLE_MODO_RAPIDO, "Modo rapido (texto limpio)")
+
+            flags_dir = MF_STRING | (MF_CHECKED if self.escuchar.escritura_directo else 0)
+            user32.AppendMenuW(menu, flags_dir, CMD_TOGGLE_DIRECTO, "Escritura en directo")
+
             flags_fil = MF_STRING | (MF_CHECKED if self.escuchar.filtros_auto else 0)
             user32.AppendMenuW(menu, flags_fil, CMD_TOGGLE_FILTROS_AUTO, "Filtros auto")
 
@@ -2097,6 +3312,22 @@ class AppOndasTray:
                 self.escuchar.alternar_filtros_auto()
                 self._guardar_preferencias()
                 registrar("CONFIG", f"filtros_auto={self.escuchar.filtros_auto}")
+            elif cmd == CMD_TOGGLE_COMANDOS_VOZ:
+                self.escuchar.alternar_comandos_voz()
+                self._guardar_preferencias()
+                registrar("CONFIG", f"comandos_voz={self.escuchar.comandos_voz}")
+            elif cmd == CMD_TOGGLE_AUTO_PEGAR:
+                self.escuchar.alternar_auto_pegar()
+                self._guardar_preferencias()
+                registrar("CONFIG", f"auto_pegar_dictado={self.escuchar.auto_pegar_dictado}")
+            elif cmd == CMD_TOGGLE_MODO_RAPIDO:
+                self.escuchar.alternar_modo_rapido()
+                self._guardar_preferencias()
+                registrar("CONFIG", f"modo_rapido={self.escuchar.modo_rapido}")
+            elif cmd == CMD_TOGGLE_DIRECTO:
+                self.escuchar.alternar_escritura_directo()
+                self._guardar_preferencias()
+                registrar("CONFIG", f"escritura_directo={self.escuchar.escritura_directo}")
             elif cmd == CMD_CERRAR_AMBOS:
                 self.cerrar()
             else:
@@ -2127,8 +3358,10 @@ class AppOndasTray:
     def ejecutar(self):
         registrar(
             "SISTEMA",
-            f"Inicio de ONDAS | hablar={self.hablar.habilitado}({self.hablar.volumen_pct}%) "
-            f"escuchar={self.escuchar.habilitado} filtros_auto={self.escuchar.filtros_auto} "
+            f"Inicio de ONDAS v2 | hablar={self.hablar.habilitado}({self.hablar.volumen_pct}%) "
+            f"escuchar={self.escuchar.habilitado} comandos_voz={self.escuchar.comandos_voz} "
+            f"auto_pegar={self.escuchar.auto_pegar_dictado} modo_rapido={self.escuchar.modo_rapido} "
+            f"directo={self.escuchar.escritura_directo} filtros_auto={self.escuchar.filtros_auto} "
             f"ignorar_silencio={self.escuchar.ignorar_silencio}",
         )
         hinst = kernel32.GetModuleHandleW(None)

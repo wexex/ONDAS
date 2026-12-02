@@ -6,3 +6,5 @@ pyperclip
 sounddevice
 vosk
 onnxruntime
+onnx-asr
+faster-whisper

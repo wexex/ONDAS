@@ -5,6 +5,10 @@ __pycache__/
 *.onnx
 modelo_vosk/
 modelo_whisper/
+modelo_whisper_base/
+modelo_parakeet/
+modelo_es/
 REGISTROS/
+RESPALDOS/
 .venv/
 venv/
