@@ -2723,7 +2723,7 @@ class MotorEscuchar:
         return CFG.obtener_perfil_micro(f_id, es_movil=es_m)
 
     def _evaluar_y_encolar_fuente(self, fuente_id, bloque_f32, es_movil=False):
-        """Selector multi-microfono por cercania (SNR = rms / ruido_propio): gana el micro mas cercano."""
+        """Auto-calibra cada microfono (suelo_db..techo_db) y balancea siempre hacia el mas fuerte."""
         if not self.habilitado or bloque_f32 is None or len(bloque_f32) == 0:
             return
         ahora = time.time()
@@ -2731,19 +2731,39 @@ class MotorEscuchar:
             self._movil_ultimo_ts = ahora
             self._movil_origen = str(fuente_id)
 
-        # Medir energia relativa (SNR) de este microfono respecto a su propio suelo de ruido
+        # Medir nivel real en dB con piso seguro (-68 dB) para que ceros digitales nunca inflen el score
         rms = float(np.sqrt(np.mean(bloque_f32 * bloque_f32) + 1e-12))
+        db = max(-68.0, 20.0 * math.log10(max(rms, 4e-4)))
+
         with self._lock_fuentes:
             est = self._fuentes_estado.get(fuente_id)
             if est is None:
-                est = {"ruido": max(1e-5, rms), "snr": 1.0, "ts": ahora, "es_movil": es_movil}
+                est = {
+                    "suelo_db": db,
+                    "techo_db": db + 16.0,
+                    "fuerza": 0.0,
+                    "ts": ahora,
+                    "es_movil": es_movil,
+                }
                 self._fuentes_estado[fuente_id] = est
-            snr = rms / max(1e-5, est["ruido"])
-            if snr < 2.2:
-                est["ruido"] = 0.92 * est["ruido"] + 0.08 * max(1e-5, rms)
+
+            # Auto-ajuste dinamico del rango de este microfono (suelo de ruido y techo de voz)
+            if db < est["suelo_db"] + 6.0:
+                est["suelo_db"] = 0.90 * est["suelo_db"] + 0.10 * db
             else:
-                est["ruido"] = 0.996 * est["ruido"] + 0.004 * min(rms, est["ruido"] * 1.4)
-            est["snr"] = snr
+                est["suelo_db"] = 0.996 * est["suelo_db"] + 0.004 * min(db, est["suelo_db"] + 4.0)
+
+            if db > est["techo_db"]:
+                est["techo_db"] = 0.70 * est["techo_db"] + 0.30 * db
+            elif db > est["suelo_db"] + 8.0:
+                est["techo_db"] = 0.992 * est["techo_db"] + 0.008 * db
+            else:
+                # Decaimiento muy lento si nadie habla cerca
+                est["techo_db"] = max(est["suelo_db"] + 14.0, est["techo_db"] - 0.01)
+
+            rango = max(14.0, est["techo_db"] - est["suelo_db"])
+            fuerza = max(0.0, (db - est["suelo_db"]) / rango)
+            est["fuerza"] = fuerza
             est["ts"] = ahora
             est["es_movil"] = es_movil
 
@@ -2755,18 +2775,18 @@ class MotorEscuchar:
             if actual not in activas:
                 self._fuente_activa = fuente_id
                 self._fuente_es_movil = es_movil
-                self._fuente_lock_hasta = ahora + 0.3
+                self._fuente_lock_hasta = ahora + 0.30
             elif fuente_id != actual:
-                snr_actual = activas[actual]["snr"]
-                # Cambiar a este micro si te oye claramente mas cerca (mayor SNR)
-                margen = 1.45 if ahora < self._fuente_lock_hasta else 1.25
-                if snr >= 2.2 and snr > snr_actual * margen:
+                f_actual = activas[actual]["fuerza"]
+                # Balancear hacia el microfono con voz claramente mas fuerte
+                margen = 0.18 if ahora < self._fuente_lock_hasta else 0.08
+                if fuerza >= 0.30 and fuerza > (f_actual + margen):
                     self._fuente_activa = fuente_id
                     self._fuente_es_movil = es_movil
-                    self._fuente_lock_hasta = ahora + 0.70
+                    self._fuente_lock_hasta = ahora + 0.65
             else:
-                if snr >= 2.2:
-                    self._fuente_lock_hasta = ahora + 0.60
+                if fuerza >= 0.30:
+                    self._fuente_lock_hasta = ahora + 0.55
 
             es_ganador = (self._fuente_activa == fuente_id)
 
