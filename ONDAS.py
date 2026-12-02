@@ -2162,6 +2162,11 @@ class MotorEscuchar:
         self._movil_ultimo_ts = 0.0
         self._movil_origen = ""
         self._micro_pc_id = self._detectar_id_micro_pc()
+        self._fuente_activa = self._micro_pc_id
+        self._fuente_es_movil = False
+        self._fuente_lock_hasta = 0.0
+        self._fuentes_estado = {}  # id -> {"ruido": float, "snr": float, "ts": float, "es_movil": bool}
+        self._lock_fuentes = threading.Lock()
 
         self._stream = None
         self._cola_audio = queue.Queue(maxsize=200)
@@ -2711,18 +2716,63 @@ class MotorEscuchar:
         return (time.time() - self._movil_ultimo_ts) < 1.2
 
     def perfil_audio_actual(self):
-        """Devuelve (micro_id, ganancia_max, mult_vad, usar_filtros) individual del microfono activo."""
-        if self.movil_conectado():
-            id_m = self._movil_origen or "movil"
-            return CFG.obtener_perfil_micro(id_m, es_movil=True)
-        return CFG.obtener_perfil_micro(self._micro_pc_id, es_movil=False)
+        """Devuelve (micro_id, ganancia_max, mult_vad, usar_filtros) del microfono ganador actual."""
+        with self._lock_fuentes:
+            f_id = self._fuente_activa or self._micro_pc_id
+            es_m = self._fuente_es_movil
+        return CFG.obtener_perfil_micro(f_id, es_movil=es_m)
 
-    def inyectar_audio_movil(self, bloque_f32, origen="movil"):
-        """Recibe bloques 16 kHz mono desde el navegador del movil y los inyecta en la cola de audio."""
+    def _evaluar_y_encolar_fuente(self, fuente_id, bloque_f32, es_movil=False):
+        """Selector multi-microfono por cercania (SNR = rms / ruido_propio): gana el micro mas cercano."""
         if not self.habilitado or bloque_f32 is None or len(bloque_f32) == 0:
             return
-        self._movil_ultimo_ts = time.time()
-        self._movil_origen = str(origen or "movil")
+        ahora = time.time()
+        if es_movil:
+            self._movil_ultimo_ts = ahora
+            self._movil_origen = str(fuente_id)
+
+        # Medir energia relativa (SNR) de este microfono respecto a su propio suelo de ruido
+        rms = float(np.sqrt(np.mean(bloque_f32 * bloque_f32) + 1e-12))
+        with self._lock_fuentes:
+            est = self._fuentes_estado.get(fuente_id)
+            if est is None:
+                est = {"ruido": max(1e-5, rms), "snr": 1.0, "ts": ahora, "es_movil": es_movil}
+                self._fuentes_estado[fuente_id] = est
+            snr = rms / max(1e-5, est["ruido"])
+            if snr < 2.2:
+                est["ruido"] = 0.92 * est["ruido"] + 0.08 * max(1e-5, rms)
+            else:
+                est["ruido"] = 0.996 * est["ruido"] + 0.004 * min(rms, est["ruido"] * 1.4)
+            est["snr"] = snr
+            est["ts"] = ahora
+            est["es_movil"] = es_movil
+
+            # Limpiar fuentes desconectadas (> 1.5 s sin bloques)
+            activas = {k: v for k, v in self._fuentes_estado.items() if (ahora - v["ts"]) < 1.5}
+            self._fuentes_estado = activas
+
+            actual = self._fuente_activa
+            if actual not in activas:
+                self._fuente_activa = fuente_id
+                self._fuente_es_movil = es_movil
+                self._fuente_lock_hasta = ahora + 0.3
+            elif fuente_id != actual:
+                snr_actual = activas[actual]["snr"]
+                # Cambiar a este micro si te oye claramente mas cerca (mayor SNR)
+                margen = 1.45 if ahora < self._fuente_lock_hasta else 1.25
+                if snr >= 2.2 and snr > snr_actual * margen:
+                    self._fuente_activa = fuente_id
+                    self._fuente_es_movil = es_movil
+                    self._fuente_lock_hasta = ahora + 0.70
+            else:
+                if snr >= 2.2:
+                    self._fuente_lock_hasta = ahora + 0.60
+
+            es_ganador = (self._fuente_activa == fuente_id)
+
+        if not es_ganador:
+            return
+
         if self.grabando and not self.dictado_continuo:
             self._bloques_manual.append(bloque_f32)
         if self.comandos_voz or self.micro_activo or self.dictado_continuo:
@@ -2735,22 +2785,13 @@ class MotorEscuchar:
                 except Exception:
                     pass
 
+    def inyectar_audio_movil(self, bloque_f32, origen="movil"):
+        """Recibe bloques 16 kHz mono desde cualquier movil y compite por cercania (SNR)."""
+        self._evaluar_y_encolar_fuente(str(origen or "movil"), bloque_f32, es_movil=True)
+
     def _callback_audio(self, indata, frames, tiempo, status):
-        # Si el microfono del movil esta enviando audio en vivo, pausar el micro USB local
-        if (time.time() - self._movil_ultimo_ts) < 1.2:
-            return
         bloque = indata.copy().flatten()
-        if self.grabando and not self.dictado_continuo:
-            self._bloques_manual.append(bloque)
-        if self.comandos_voz or self.micro_activo or self.dictado_continuo:
-            try:
-                self._cola_audio.put_nowait(bloque)
-            except queue.Full:
-                try:
-                    self._cola_audio.get_nowait()
-                    self._cola_audio.put_nowait(bloque)
-                except Exception:
-                    pass
+        self._evaluar_y_encolar_fuente(self._micro_pc_id, bloque, es_movil=False)
 
     def _asegurar_stream_y_hilo(self):
         if self._stream is None:
@@ -2937,7 +2978,7 @@ class MotorEscuchar:
                 else:
                     txt_cierre = json.loads(rec_cierre.PartialResult()).get("partial", "")
                 if es_final_c and txt_cierre.strip():
-                    registrar("OIDO-N3", f"'{txt_cierre.strip()}'")
+                    registrar("OIDO-N3", f"[{perfil_nom}] '{txt_cierre.strip()}'")
 
                 norm_c = _normalizar_cmd(txt_cierre)
                 # Comando en vivo dentro de ESCRIBIR: 'borrar eso' / 'borrar esto' borra la ultima palabra sin salir
@@ -3221,7 +3262,7 @@ class MotorEscuchar:
                 else:
                     txt_n1 = json.loads(rec_guardia.PartialResult()).get("partial", "")
                 if es_final_n1 and txt_n1.strip():
-                    registrar("OIDO-N1", f"'{txt_n1.strip()}'")
+                    registrar("OIDO-N1", f"[{perfil_nom}] '{txt_n1.strip()}'")
 
                 norm_n1 = _normalizar_cmd(txt_n1)
                 if not norm_n1 or (ahora - ultimo_cmd_ts) < 0.9:
@@ -3253,7 +3294,7 @@ class MotorEscuchar:
             else:
                 txt_cmd = json.loads(rec_guardia.PartialResult()).get("partial", "")
             if es_final_g and txt_cmd.strip():
-                registrar("OIDO-N2", f"'{txt_cmd.strip()}'")
+                registrar("OIDO-N2", f"[{perfil_nom}] '{txt_cmd.strip()}'")
 
             norm_cmd = _normalizar_cmd(txt_cmd)
             if not norm_cmd or (ahora - ultimo_cmd_ts) < 1.2:
