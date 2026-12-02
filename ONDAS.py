@@ -3354,6 +3354,11 @@ class MotorEscuchar:
                     garantizado = max(0, len(pals) - 2)
                     if garantizado > limite:
                         limite = garantizado
+                    # Si la ultima palabra terminada puede ser el inicio de un comando de 2 palabras
+                    # ('borra eso', 'saltar linea', 'enviar esto'), esperamos 1 palabra mas para no teclearla
+                    prefijos_cmd = {"borra", "borrar", "saltar", "salta", "salto", "sato", "sorta", "santa", "nueva", "enviar", "envia"}
+                    while limite > em and limite == len(pals) - 1 and _normalizar_cmd(pals[limite - 1]) in prefijos_cmd:
+                        limite -= 1
                     if limite > em:
                         nuevas = pals[em:limite]
                         self._directo_emitidas = limite
