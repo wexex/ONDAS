@@ -238,6 +238,9 @@ class ConfigOndas:
         self.cmd_enviar_en_escritura = _parsear_lista_comandos(
             cmd.get("enviar_en_escritura", "enviar, envia, enviar esto, pulsar enter, dale enter")
         )
+        self.cmd_fin_enviar_en_escritura = _parsear_lista_comandos(
+            cmd.get("fin_enviar_en_escritura", "fin envia, fin enviar, envia y fin, enviar y fin")
+        )
         self.cmd_salto_en_escritura = _parsear_lista_comandos(
             cmd.get("salto_en_escritura", "saltar linea, salta linea, salto de linea, nueva linea, punto y aparte")
         )
@@ -3157,6 +3160,49 @@ class MotorEscuchar:
                         pitar_async([(460, 45)])
                     continue
 
+                # Comando conjunto dentro de ESCRIBIR: 'fin envia' -> suelta resto, pulsa Enter y vuelve a Nivel 2
+                cmd_fe_vivo = None
+                if CFG.cmd_activos.get("enter", True) and norm_c:
+                    if es_final_c:
+                        cmd_fe_vivo = _coincide_comando(norm_c, CFG.cmd_fin_enviar_en_escritura)
+                    else:
+                        for fr in CFG.cmd_fin_enviar_en_escritura:
+                            if norm_c == fr or norm_c.endswith(" " + fr):
+                                cmd_fe_vivo = fr
+                                break
+
+                if cmd_fe_vivo and (ahora - ultimo_cmd_ts) > 0.7:
+                    ultimo_cmd_ts = ahora
+                    self._pausar_tras_comando(0.45)
+                    self.ultimo_comando_log = f"fin + enviar ('{cmd_fe_vivo}')"
+                    registrar("COMANDO", f"Fin + Enviar en vivo ('{cmd_fe_vivo}')")
+                    era_directo = self._directo_activo()
+                    emitidas_prev = self._consumir_directo()
+                    bloques_prev = self._bloques_continuo
+                    n_quitar = min(len(bloques_prev), 8)
+                    bloques_utiles = bloques_prev[:-n_quitar] if tiempo_voz_trozo >= 0.9 else []
+                    self._bloques_continuo = []
+                    tiempo_voz_trozo = 0.0
+                    tiempo_silencio = 0.0
+                    with self._lock:
+                        self.dictado_continuo = False
+                        self.grabando = False
+                    rec_cierre.Reset()
+                    rec_guardia.Reset()
+                    self.al_cambiar_estado()
+                    if bloques_utiles and era_directo:
+                        self._lanzar_directo_final(
+                            bloques_utiles,
+                            emitidas_prev=emitidas_prev,
+                            poner_punto=False,
+                            limpiar_cierre=True,
+                            pulsar_enter=True,
+                        )
+                    else:
+                        self.pulsar_enter_seguro()
+                    pitar_async([(880, 45), (520, 75)])
+                    continue
+
                 # Comando en vivo dentro de ESCRIBIR: 'enviar' envia (Enter) sin salir de ESCRIBIR
                 cmd_env_vivo = None
                 if CFG.cmd_activos.get("enter", True) and norm_c:
@@ -3781,6 +3827,27 @@ class MotorEscuchar:
                             pitar_async([(460, 45)])
                         return
 
+                # Respaldo conjunto 'fin envia' en directo (suelta previo, pulsa Enter y vuelve a Nivel 2)
+                if CFG.cmd_activos.get("enter", True):
+                    cmd_fe_d = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_fin_enviar_en_escritura)
+                    if cmd_fe_d and self.dictado_continuo:
+                        texto_limpio, _ = _quitar_comando_final(texto, [], CFG.cmd_fin_enviar_en_escritura)
+                        pals_limpias = _limpiar_palabras_directo(texto_limpio)
+                        emitidas_prev = self._consumir_directo()
+                        with self._lock:
+                            self.dictado_continuo = False
+                            self.grabando = False
+                            self._bloques_continuo = []
+                        self.al_cambiar_estado()
+                        if len(pals_limpias) > emitidas_prev and self.habilitado:
+                            resto = " ".join(pals_limpias[emitidas_prev:]).strip()
+                            if resto:
+                                self._escribir_y_contar(resto + " ")
+                        if self.pulsar_enter_seguro():
+                            registrar("COMANDO", f"Fin + Enviar en directo ('{cmd_fe_d}')")
+                            pitar_async([(880, 45), (520, 75)])
+                        return
+
                 # Respaldo de 'enviar' en directo (suelta lo previo sin teclear 'enviar' y pulsa Enter)
                 if CFG.cmd_activos.get("enter", True):
                     cmd_env_d = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_enviar_en_escritura)
@@ -3923,6 +3990,19 @@ class MotorEscuchar:
                             registrar("COMANDO", f"Borrar ultima palabra al cerrar bloque ('{cmd_bor_f}')")
                             pitar_async([(460, 45)])
                         return
+
+                if CFG.cmd_activos.get("enter", True):
+                    cmd_fe_f = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_fin_enviar_en_escritura)
+                    if cmd_fe_f:
+                        pulsar_enter = True
+                        if self.dictado_continuo:
+                            self._consumir_directo()
+                            with self._lock:
+                                self.dictado_continuo = False
+                                self.grabando = False
+                                self._bloques_continuo = []
+                            self.al_cambiar_estado()
+                        texto, _ = _quitar_comando_final(texto, [], CFG.cmd_fin_enviar_en_escritura)
 
                 if CFG.cmd_activos.get("enter", True):
                     cmd_env_f = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_enviar_en_escritura)
