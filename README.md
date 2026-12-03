@@ -32,6 +32,7 @@ Aplicación **100% local (cero internet en ejecución)** con un único icono en 
    - **`saltar línea`** (`salto de línea`, `nueva línea`, `punto y aparte`) → inserta un salto de línea (`Shift+Enter`) sin enviar.
    - **`deletrear`** (`deletrea`, `letra por letra`) → convierte letras dictadas en español, números y símbolos (ej. *"ge i te hache u be"* → `github`) en una palabra pegada al pausar y vuelve automáticamente a escribir normal.
    - **`seleccionar todo`** (`selecciona todo`, `marcar todo`) → envía `Ctrl+A` sin salir de la escritura.
+   - **`corregir eso`** / **`corregir esto`** (`corrige eso`, `corrige esto`) → corrige ortografía, tildes y repeticiones del texto seleccionado 100% en local sin perder el portapapeles y lo reemplaza al instante.
    - **`enviar`** (`envia`, `enviar esto`, `pulsar enter`, `dale enter`) → pulsa `Enter` sin teclear la palabra y sigue escribiendo.
    - **`fin`** (`fin`, `terminar`, `parar escribir`) → finaliza la escritura sin teclear `fin` y vuelve al Nivel 2 (`COMANDOS`).
 

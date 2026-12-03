@@ -56,6 +56,11 @@ try:
 except Exception:
     onnx_asr = None
 
+try:
+    from spellchecker import SpellChecker
+except Exception:
+    SpellChecker = None
+
 
 # =============================================================================
 # Lectura y guardado de config.conf
@@ -241,6 +246,9 @@ class ConfigOndas:
         )
         self.cmd_seleccionar_en_escritura = _parsear_lista_comandos(
             cmd.get("seleccionar_en_escritura", "seleccionar todo, selecciona todo, marcar todo")
+        )
+        self.cmd_corregir_en_escritura = _parsear_lista_comandos(
+            cmd.get("corregir_en_escritura", "corregir eso, corregir esto, corrige eso, corrige esto")
         )
         self.cmd_borrar = _parsear_lista_comandos(cmd.get("borrar", "borrar, borra, borrar palabra, deshacer"))
         self.cmd_borrar_en_escritura = _parsear_lista_comandos(
@@ -2109,6 +2117,81 @@ def _convertir_deletreo(texto):
     return "".join(salida).strip()
 
 
+class CorrectorTextoES:
+    """Corrector ortografico 100% local en espanol para el comando 'corregir eso'."""
+
+    def __init__(self):
+        self._sp = None
+        self._lock = threading.Lock()
+
+    def cargar(self):
+        if SpellChecker is None:
+            return False
+        with self._lock:
+            if self._sp is not None:
+                return True
+            self._sp = SpellChecker(language="es", distance=2)
+            # Proteger vocabulario personalizado de config.conf
+            extras = [w.strip().lower() for w in CFG.vocabulario.split(",") if w.strip()]
+            if extras:
+                self._sp.word_frequency.load_words(extras)
+            return True
+
+    def corregir(self, texto):
+        if not texto or not texto.strip():
+            return texto
+        if not self.cargar():
+            return texto
+
+        lineas_out = []
+        for linea in texto.splitlines():
+            tokens = linea.split()
+            corregidos = []
+            prev_low = ""
+            for tok in tokens:
+                m = re.match(r"^([¿¡\"'(\[]*)([^\s.,;:!?\"')\]…]+)([.,;:!?\"')\]…]*)$", tok)
+                if not m:
+                    corregidos.append(tok)
+                    prev_low = tok.lower()
+                    continue
+                pref, pal, suf = m.group(1), m.group(2), m.group(3)
+                # No tocar siglas (GPU, CPU), numeros ni rutas/URLs
+                if (
+                    pal.isupper()
+                    or any(ch.isdigit() for ch in pal)
+                    or "/" in pal
+                    or "\\" in pal
+                    or "." in pal
+                    or "_" in pal
+                ):
+                    nueva = pal
+                else:
+                    low = pal.lower()
+                    if low in self._sp:
+                        nueva = pal
+                    else:
+                        cand = None
+                        if len(low) >= 6:
+                            self._sp.distance = 1
+                            cand = self._sp.correction(low)
+                            self._sp.distance = 2
+                        if not cand or cand == low:
+                            cand = self._sp.correction(low)
+                        nueva = cand if cand else pal
+                        if pal[0].isupper() and nueva:
+                            nueva = nueva[0].upper() + nueva[1:]
+                # Quitar palabras duplicadas consecutivas ('el el' -> 'el')
+                if nueva.lower() == prev_low and not pref and not suf:
+                    continue
+                corregidos.append(f"{pref}{nueva}{suf}")
+                prev_low = nueva.lower()
+            linea_c = " ".join(corregidos)
+            if linea_c and linea_c[0].islower():
+                linea_c = linea_c[0].upper() + linea_c[1:]
+            lineas_out.append(linea_c)
+        return "\n".join(lineas_out)
+
+
 def _limpiar_palabras_directo(texto):
     """Convierte a minusculas limpias sin puntuacion artificial para escritura en directo."""
     if not texto:
@@ -2163,7 +2246,9 @@ class MotorEscuchar:
         self._ultimo_enter_ts = 0.0
         self._ultimo_salto_ts = 0.0
         self._ultimo_sel_ts = 0.0
+        self._ultimo_corr_ts = 0.0
         self._silenciar_hasta = 0.0
+        self._corrector = CorrectorTextoES()
         self._movil_ultimo_ts = 0.0
         self._movil_origen = ""
         self._micro_pc_id = self._detectar_id_micro_pc()
@@ -2309,6 +2394,41 @@ class MotorEscuchar:
         enviar_atajo_ctrl(0x41)
         return 1
 
+    def corregir_seleccion_seguro(self):
+        """Captura la seleccion actual, la corrige en espanol offline y la reemplaza sin tocar el portapapeles."""
+        ahora = time.time()
+        with self._lock_directo:
+            if (ahora - self._ultimo_corr_ts) < 0.90:
+                return 0
+            self._ultimo_corr_ts = ahora
+        self._pausar_tras_comando(0.55)
+        try:
+            previo = pyperclip.paste()
+        except Exception:
+            previo = ""
+        try:
+            pyperclip.copy("")
+            enviar_atajo_ctrl(VK_C)
+            time.sleep(0.12)
+            sel = pyperclip.paste()
+        except Exception:
+            sel = ""
+        finally:
+            try:
+                if previo:
+                    pyperclip.copy(previo)
+            except Exception:
+                pass
+        if not sel or not sel.strip():
+            return 0
+        corregido = self._corrector.corregir(sel)
+        if corregido and corregido != sel:
+            escribir_texto_unicode(corregido)
+            registrar("COMANDO", f"Corregir seleccion: '{sel.strip()}' -> '{corregido.strip()}'")
+            return 1
+        registrar("COMANDO", f"Corregir seleccion (sin cambios): '{sel.strip()}'")
+        return 1
+
     def alternar_comandos_voz(self):
         with self._lock:
             self.comandos_voz = not self.comandos_voz
@@ -2351,6 +2471,10 @@ class MotorEscuchar:
             pass
         try:
             self._sonidos.cargar()
+        except Exception:
+            pass
+        try:
+            self._corrector.cargar()
         except Exception:
             pass
         # Arrancar en Nivel 1 (ESCUCHAR): solo escucha 'escuchar' para subir a Nivel 2 (COMANDOS)
@@ -3159,6 +3283,30 @@ class MotorEscuchar:
                         pitar_async([(820, 45)])
                     continue
 
+                # Comando en vivo dentro de ESCRIBIR: 'corregir eso' / 'corregir esto' corrige la seleccion
+                cmd_corr_vivo = None
+                if norm_c and not self.modo_deletreo:
+                    if es_final_c:
+                        cmd_corr_vivo = _coincide_comando(norm_c, CFG.cmd_corregir_en_escritura)
+                    else:
+                        for fr in CFG.cmd_corregir_en_escritura:
+                            if norm_c == fr or norm_c.endswith(" " + fr):
+                                cmd_corr_vivo = fr
+                                break
+
+                if cmd_corr_vivo and (ahora - ultimo_cmd_ts) > 0.7:
+                    ultimo_cmd_ts = ahora
+                    self._pausar_tras_comando(0.55)
+                    self._consumir_directo()
+                    self._bloques_continuo = []
+                    tiempo_voz_trozo = 0.0
+                    tiempo_silencio = 0.0
+                    rec_cierre.Reset()
+                    if self.corregir_seleccion_seguro():
+                        self.ultimo_comando_log = f"corregir seleccion ('{cmd_corr_vivo}')"
+                        pitar_async([(880, 40), (1100, 50)])
+                    continue
+
                 cmd_fin = None
                 if es_final_c:
                     cmd_fin = _coincide_comando(norm_c, CFG.cmd_cerrar_micro)
@@ -3679,6 +3827,16 @@ class MotorEscuchar:
                         pitar_async([(820, 45)])
                     return
 
+                # Respaldo de 'corregir eso' / 'corregir esto' en directo
+                cmd_corr_d = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_corregir_en_escritura)
+                if cmd_corr_d and self.dictado_continuo:
+                    self._consumir_directo()
+                    with self._lock:
+                        self._bloques_continuo = []
+                    if self.corregir_seleccion_seguro():
+                        pitar_async([(880, 40), (1100, 50)])
+                    return
+
                 # Respaldo de cierre por voz detectado en directo
                 cmd_cierre = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_cerrar_micro)
                 if cmd_cierre and self.dictado_continuo:
@@ -3717,7 +3875,7 @@ class MotorEscuchar:
                         limite = garantizado
                     # Si la ultima palabra terminada puede ser el inicio de un comando de 2 palabras
                     # ('borra eso', 'saltar linea', 'enviar esto'), esperamos 1 palabra mas para no teclearla
-                    prefijos_cmd = {"borra", "borrar", "saltar", "salta", "salto", "sato", "sorta", "santa", "nueva", "enviar", "envia", "seleccionar", "selecciona", "marcar"}
+                    prefijos_cmd = {"borra", "borrar", "saltar", "salta", "salto", "sato", "sorta", "santa", "nueva", "enviar", "envia", "seleccionar", "selecciona", "marcar", "corregir", "corrige"}
                     while limite > em and limite == len(pals) - 1 and _normalizar_cmd(pals[limite - 1]) in prefijos_cmd:
                         limite -= 1
                     if limite > em:
@@ -3782,6 +3940,12 @@ class MotorEscuchar:
                     if self.seleccionar_todo_seguro():
                         registrar("COMANDO", f"Seleccionar todo Ctrl+A al cerrar bloque ('{cmd_sel_f}')")
                         pitar_async([(820, 45)])
+                    return
+
+                cmd_corr_f = _coincide_comando(_normalizar_cmd(texto), CFG.cmd_corregir_en_escritura)
+                if cmd_corr_f:
+                    if self.corregir_seleccion_seguro():
+                        pitar_async([(880, 40), (1100, 50)])
                     return
 
                 if limpiar_cierre:
